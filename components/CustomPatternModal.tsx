@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { User, PaperPattern, PaperPatternSection, PaperPatternSectionPart, Chapter } from '../types';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { User, PaperPattern, PaperPatternSection, PaperPatternSectionPart, Chapter, Question } from '../types';
 import { 
   PREDEFINED_TYPES, 
   ENGLISH_SPECIFIC_TYPES, 
@@ -18,6 +18,16 @@ import {
 } from './PaperPatterns';
 import { Button } from './Button';
 import { savePattern } from '../services/patternService';
+import {
+  getQuestionTypesForSubject,
+  getCachedQuestionTypesForSubjectSync,
+  registerQuestionTypes,
+  deduplicateTypes,
+  canonicalizeTypeForDisplay,
+  matchesQuestionType,
+  renumberSectionTitlesInPlace,
+  sortSectionsByBoardSequence
+} from '../services/questionTypeService';
 import { 
   X, Plus, Trash2, Clock, Layers, BookOpen, 
   Eye, EyeOff, Hash, ListTree, Sparkles, AlertTriangle, 
@@ -33,6 +43,9 @@ interface CustomPatternModalProps {
   availableChapters: Chapter[];
   user?: User;
   initialPattern?: PaperPattern | null;
+  boardPattern?: PaperPattern | null;
+  scopedQuestionPool?: Question[];
+  isLoadingQuestionPool?: boolean;
 }
 
 export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
@@ -43,15 +56,18 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
   subject,
   availableChapters,
   user,
-  initialPattern
+  initialPattern,
+  boardPattern = null,
+  scopedQuestionPool = [],
+  isLoadingQuestionPool = false
 }) => {
   const isEnglishSubject = (subject || '').toLowerCase() === 'english';
 
   const [patternName, setPatternName] = useState(
-    initialPattern?.name || `${subject || 'Class'} Custom Test Pattern`
+    initialPattern?.name || boardPattern?.name || `${subject || 'Class'} Custom Test Pattern`
   );
   const [timeAllowed, setTimeAllowed] = useState(
-    initialPattern?.timeAllowed || '2:00 Hours'
+    initialPattern?.timeAllowed || boardPattern?.timeAllowed || '2:00 Hours'
   );
   const [sections, setSections] = useState<PaperPatternSection[]>([]);
   const [customTitleModes, setCustomTitleModes] = useState<Record<string, boolean>>({});
@@ -59,6 +75,129 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
   const [openChapterDropdownId, setOpenChapterDropdownId] = useState<string | null>(null);
   const [saveToLibrary, setSaveToLibrary] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [dynamicSubjectTypes, setDynamicSubjectTypes] = useState<string[]>(() =>
+    getCachedQuestionTypesForSubjectSync(subject)
+  );
+  const userHasEditedRef = useRef(false);
+
+  // Reset edit guard when modal closes
+  useEffect(() => {
+    if (!isOpen) {
+      userHasEditedRef.current = false;
+    }
+  }, [isOpen]);
+
+  // Sync dynamic question types from database + quietly backfill any uploaded types found in scopedQuestionPool
+  useEffect(() => {
+    if (!isOpen) return;
+    const poolTypes = deduplicateTypes(scopedQuestionPool.map(q => q.type || ''));
+    const chapterTypes = deduplicateTypes(availableChapters.flatMap(ch => ch.availableQuestionTypes || []));
+    const extraTypes = deduplicateTypes([...poolTypes, ...chapterTypes]);
+
+    setDynamicSubjectTypes(getCachedQuestionTypesForSubjectSync(subject, extraTypes));
+
+    let cancelled = false;
+    getQuestionTypesForSubject(subject, false, extraTypes)
+      .then(merged => {
+        if (!cancelled) setDynamicSubjectTypes(merged);
+      })
+      .catch(() => {});
+
+    if (poolTypes.length > 0 && subject) {
+      registerQuestionTypes(subject, poolTypes).catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, subject, scopedQuestionPool, availableChapters]);
+
+  // Helper: order any list of types strictly according to the subject's Full Board Pattern sequence
+  const sortTypesByBoardOrder = useMemo(() => {
+    return (typesList: string[]): string[] => {
+      const unique = deduplicateTypes(typesList);
+      const boardSecs = boardPattern?.sections || [];
+      return [...unique].sort((a, b) => {
+        const idxA = boardSecs.findIndex(bs => matchesQuestionType(a, bs.type, isEnglishSubject));
+        const idxB = boardSecs.findIndex(bs => matchesQuestionType(b, bs.type, isEnglishSubject));
+        const inBoardA = idxA !== -1;
+        const inBoardB = idxB !== -1;
+        if (inBoardA && inBoardB) return idxA - idxB;
+        if (inBoardA) return -1;
+        if (inBoardB) return 1;
+        return getSectionSortRank(a) - getSectionSortRank(b);
+      });
+    };
+  }, [boardPattern, isEnglishSubject]);
+
+  // STRICTLY the question types that actually exist in the selected subject & selected chapters/topics
+  const topicAvailableTypes = useMemo(() => {
+    if (scopedQuestionPool.length > 0) {
+      const rawPoolTypes = scopedQuestionPool
+        .map(q => canonicalizeTypeForDisplay(q.type || '', isEnglishSubject))
+        .filter(Boolean);
+
+      // If English MCQ subtypes exist in selected topics, ensure 'MCQ' is available as a section type
+      const hasEnglishMcqSubtype =
+        isEnglishSubject &&
+        rawPoolTypes.some(t =>
+          ENGLISH_MCQ_SUBTYPES.some(sub => sub.toLowerCase() === t.toLowerCase())
+        );
+
+      const sectionTypes = rawPoolTypes.filter(t => {
+        if (!isEnglishSubject) return true;
+        // Keep English MCQ subtypes in sub-part selectors rather than cluttering main section types unless no MCQ exists
+        return !ENGLISH_MCQ_SUBTYPES.some(sub => sub.toLowerCase() === t.toLowerCase());
+      });
+
+      if (hasEnglishMcqSubtype) {
+        sectionTypes.unshift('MCQ');
+      }
+
+      // If a matching Board Pattern section type label exists (e.g. Urdu casing), prefer its clean label
+      const boardSecs = boardPattern?.sections || [];
+      const mappedToBoardLabels = sectionTypes.map(t => {
+        const boardMatch = boardSecs.find(bs => matchesQuestionType(t, bs.type, isEnglishSubject));
+        return boardMatch ? boardMatch.type : t;
+      });
+
+      const finalList = sortTypesByBoardOrder(mappedToBoardLabels);
+      if (finalList.length > 0) return finalList;
+    }
+
+    // Fallback while loading or if selected chapters have no uploaded questions yet:
+    // Use the subject's Board Pattern types first, then selected chapters' metadata types
+    if (boardPattern && boardPattern.sections && boardPattern.sections.length > 0) {
+      return deduplicateTypes(boardPattern.sections.map(s => s.type));
+    }
+    const chapterMetaTypes = deduplicateTypes(
+      availableChapters.flatMap(ch => ch.availableQuestionTypes || []).map(t => canonicalizeTypeForDisplay(t, isEnglishSubject))
+    );
+    if (chapterMetaTypes.length > 0) {
+      return sortTypesByBoardOrder(chapterMetaTypes);
+    }
+    return dynamicSubjectTypes.length > 0
+      ? dynamicSubjectTypes
+      : (isEnglishSubject ? ENGLISH_SPECIFIC_TYPES : PREDEFINED_TYPES);
+  }, [scopedQuestionPool, boardPattern, availableChapters, dynamicSubjectTypes, isEnglishSubject, sortTypesByBoardOrder]);
+
+  // English MCQ subtypes actually present in selected topics
+  const topicEnglishMcqSubtypes = useMemo(() => {
+    if (!isEnglishSubject) return ENGLISH_MCQ_SUBTYPES;
+    if (scopedQuestionPool.length === 0) return ENGLISH_MCQ_SUBTYPES;
+    const present = ENGLISH_MCQ_SUBTYPES.filter(sub =>
+      scopedQuestionPool.some(q => matchesQuestionType(q.type, sub, true))
+    );
+    return present.length > 0 ? present : ENGLISH_MCQ_SUBTYPES;
+  }, [isEnglishSubject, scopedQuestionPool]);
+
+  const calculateMarksFromSubParts = (parts: PaperPatternSectionPart[] | undefined, fallbackMarks: number): number => {
+    if (!parts || parts.length === 0) return fallbackMarks;
+    const nonAlternativeSum = parts
+      .filter((p, idx) => idx === 0 || !p.isAlternative)
+      .reduce((acc, p) => acc + (p.marks || 0), 0);
+    return nonAlternativeSum > 0 ? nonAlternativeSum : fallbackMarks;
+  };
 
   const handleTitleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>, id: string, field: 'title' | 'titleUrdu') => {
     if (e.key === 'Tab') {
@@ -76,98 +215,200 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
     }
   };
 
-  // Initialize or reset sections when modal opens or initialPattern changes
+  // Initialize sections from existing custom pattern OR by default from the subject's Full Board Pattern
+  // filtered to ONLY the types present in the selected subject & topics, strictly in Board Pattern sequence.
   useEffect(() => {
     if (!isOpen) return;
+    if (userHasEditedRef.current) return;
+    // Wait until scoped question pool finishes loading so topic-based filtering is exact
+    if (isLoadingQuestionPool) return;
 
-    if (initialPattern && initialPattern.sections && initialPattern.sections.length > 0) {
-      setPatternName(initialPattern.name || `${subject} Custom Pattern`);
-      setTimeAllowed(initialPattern.timeAllowed || '2:00 Hours');
-      const clonedSections: PaperPatternSection[] = JSON.parse(JSON.stringify(initialPattern.sections));
-      const sorted = sortSectionsByStandardSequence(clonedSections, isEnglishSubject).map((s, index) => {
-        const isLongType = (s.type || '').toUpperCase() === 'LONG';
+    const validChapterNums = new Set(
+      availableChapters.map(ch => {
+        const match = ch.name.match(/\d+/);
+        return match ? match[0] : ch.name;
+      })
+    );
+
+    const hasPool = scopedQuestionPool.length > 0;
+    const poolHasType = (typeStr: string) =>
+      !hasPool || scopedQuestionPool.some(q => matchesQuestionType(q.type, typeStr, isEnglishSubject));
+
+    const buildSectionFromType = (type: string, idx: number): PaperPatternSection => {
+      const upper = type.toUpperCase();
+      const isMcq = upper === 'MCQ' || matchesQuestionType(type, 'MCQ', isEnglishSubject);
+      const isShort = upper === 'SHORT' || matchesQuestionType(type, 'SHORT', isEnglishSubject);
+      const isLong = upper === 'LONG' || matchesQuestionType(type, 'LONG', isEnglishSubject);
+      const poolCount = scopedQuestionPool.filter(q => matchesQuestionType(q.type, type, isEnglishSubject)).length;
+      const defaultCount = isMcq
+        ? Math.min(12, Math.max(1, poolCount || 10))
+        : isShort
+          ? Math.min(8, Math.max(1, poolCount || 8))
+          : isLong
+            ? Math.min(3, Math.max(1, poolCount || 3))
+            : Math.min(2, Math.max(1, poolCount || 1));
+      const defaultAttempt = isMcq
+        ? defaultCount
+        : isShort
+          ? Math.min(5, defaultCount)
+          : isLong
+            ? Math.min(2, defaultCount)
+            : 1;
+      const defaultMarks = isMcq ? 1 : isShort ? 2 : isLong ? 5 : 5;
+      const autoHeading = getAutoSectionHeading(type);
+
+      return {
+        id: generateId(),
+        type,
+        heading: autoHeading,
+        title: getAutoTitle(type, defaultAttempt, defaultMarks, idx, isEnglishSubject) || `Q${idx + 1}. Attempt all.`,
+        titleUrdu: getAutoUrduTitle(type, defaultAttempt, defaultMarks, idx) || '',
+        titleFontSize: 10,
+        hideSectionMarks: false,
+        hideSubPartMarks: false,
+        questionCount: defaultCount,
+        attemptCount: defaultAttempt,
+        marksPerQuestion: defaultMarks,
+        specificChapters: []
+      };
+    };
+
+    const prepareSectionsFromTemplate = (
+      templateSections: PaperPatternSection[],
+      filterToSelectedTopics: boolean
+    ): PaperPatternSection[] => {
+      const cloned: PaperPatternSection[] = JSON.parse(JSON.stringify(templateSections));
+      const processed: PaperPatternSection[] = [];
+
+      for (const s of cloned) {
+        const isMCQSec = s.type.toUpperCase() === 'MCQ';
+        const filteredChapters = (s.specificChapters || []).filter(n => validChapterNums.has(n));
+        let sanitizedSubParts = (s.subParts || []).map(p => ({
+          ...p,
+          specificChapters: (p.specificChapters || []).filter(n => validChapterNums.has(n))
+        }));
+
+        let nextQuestionCount = s.questionCount;
+        let nextAttemptCount = s.attemptCount;
+        let nextMarksPerQuestion = s.marksPerQuestion;
+
+        if (filterToSelectedTopics && hasPool) {
+          if (sanitizedSubParts.length > 0) {
+            const matchingParts = sanitizedSubParts.filter(p =>
+              poolHasType(p.type || s.type)
+            );
+            if (matchingParts.length > 0) {
+              sanitizedSubParts = matchingParts;
+              if (isMCQSec) {
+                const totalPartQs = matchingParts.reduce((acc, p) => acc + (p.questionCount || 0), 0);
+                const totalPartAttempts = matchingParts.reduce((acc, p) => acc + (p.attemptCount || 0), 0);
+                if (totalPartQs > 0) nextQuestionCount = totalPartQs;
+                if (totalPartAttempts > 0) nextAttemptCount = totalPartAttempts;
+              } else {
+                nextMarksPerQuestion = calculateMarksFromSubParts(matchingParts, s.marksPerQuestion);
+              }
+            } else if (poolHasType(s.type)) {
+              sanitizedSubParts = [];
+            } else {
+              // Neither section nor any of its subParts has questions in selected topics -> skip
+              continue;
+            }
+          } else if (!poolHasType(s.type)) {
+            // Type does not exist in user's selected topics -> skip
+            continue;
+          }
+        }
+
         const autoHeading = getAutoSectionHeading(s.type);
-        return {
+        processed.push({
           ...s,
           heading: (!s.heading || s.heading === 'None') && autoHeading !== 'None' ? autoHeading : (s.heading || 'None'),
-          title: s.title || getAutoTitle(s.type, s.attemptCount, s.marksPerQuestion, index, isEnglishSubject) || `Q${index + 1}. Attempt all.`,
-          titleUrdu: s.titleUrdu || getAutoUrduTitle(s.type, s.attemptCount, s.marksPerQuestion, index) || '',
-          subParts: isLongType ? (s.subParts || []) : []
-        };
-      });
-      setSections(sorted);
+          questionCount: nextQuestionCount,
+          attemptCount: Math.min(nextAttemptCount, nextQuestionCount),
+          marksPerQuestion: nextMarksPerQuestion,
+          specificChapters: filteredChapters,
+          subParts: sanitizedSubParts
+        });
+      }
 
+      return processed;
+    };
+
+    if (initialPattern && initialPattern.sections && initialPattern.sections.length > 0) {
+      // Re-opening an already-edited custom pattern: preserve edits in Board Pattern sequence
+      setPatternName(initialPattern.name || `${subject} Custom Pattern`);
+      setTimeAllowed(initialPattern.timeAllowed || boardPattern?.timeAllowed || '2:00 Hours');
+      const prepared = prepareSectionsFromTemplate(initialPattern.sections, false);
+      const sorted = sortSectionsByBoardSequence(
+        prepared,
+        boardPattern,
+        isEnglishSubject,
+        sortSectionsByStandardSequence,
+        getSectionSortRank
+      ).map((s, index) => ({
+        ...s,
+        title: s.title || getAutoTitle(s.type, s.attemptCount, s.marksPerQuestion, index, isEnglishSubject) || `Q${index + 1}. Attempt all.`,
+        titleUrdu: s.titleUrdu || getAutoUrduTitle(s.type, s.attemptCount, s.marksPerQuestion, index) || ''
+      }));
+
+      setSections(sorted);
       const modes: Record<string, boolean> = {};
       const expanded: Record<string, boolean> = {};
       sorted.forEach((s, index) => {
         const autoTitle = getAutoTitle(s.type, s.attemptCount, s.marksPerQuestion, index, isEnglishSubject);
-        if (s.title && s.title !== autoTitle) {
-          modes[s.id] = true;
-        }
-        if (s.type.toUpperCase() === 'LONG' && s.subParts && s.subParts.length > 0) {
-          expanded[s.id] = true;
-        }
+        if (s.title && s.title !== autoTitle) modes[s.id] = true;
+        if (s.subParts && s.subParts.length > 0) expanded[s.id] = true;
+      });
+      setCustomTitleModes(modes);
+      setExpandedSectionParts(expanded);
+    } else if (boardPattern && boardPattern.sections && boardPattern.sections.length > 0) {
+      // DEFAULT: Load the subject's Full Board Pattern filtered to the user's selected topics,
+      // preserving exact Board Pattern sequence!
+      const filteredBoardSections = prepareSectionsFromTemplate(boardPattern.sections, true);
+      let finalSections: PaperPatternSection[];
+
+      if (filteredBoardSections.length > 0) {
+        // Keep exact Board Pattern order and cleanly re-number Q1, Q2, Q3...
+        finalSections = renumberSectionTitlesInPlace(filteredBoardSections).map((s, index) => ({
+          ...s,
+          title: s.title || getAutoTitle(s.type, s.attemptCount, s.marksPerQuestion, index, isEnglishSubject) || `Q${index + 1}. Attempt all.`,
+          titleUrdu: s.titleUrdu || getAutoUrduTitle(s.type, s.attemptCount, s.marksPerQuestion, index) || ''
+        }));
+      } else {
+        // Selected topics only contain custom types not present in the board pattern -> build from those types
+        finalSections = topicAvailableTypes.map((type, idx) => buildSectionFromType(type, idx));
+      }
+
+      const baseLabel = boardPattern.name
+        ? (boardPattern.name.toLowerCase().includes('custom') ? boardPattern.name : `${boardPattern.name} (Custom)`)
+        : `${subject || 'Class'} Custom Pattern`;
+      setPatternName(baseLabel);
+      setTimeAllowed(boardPattern.timeAllowed || '2:00 Hours');
+      setSections(finalSections);
+
+      const modes: Record<string, boolean> = {};
+      const expanded: Record<string, boolean> = {};
+      finalSections.forEach((s, index) => {
+        const autoTitle = getAutoTitle(s.type, s.attemptCount, s.marksPerQuestion, index, isEnglishSubject);
+        if (s.title && s.title !== autoTitle) modes[s.id] = true;
+        if (s.subParts && s.subParts.length > 0) expanded[s.id] = true;
       });
       setCustomTitleModes(modes);
       setExpandedSectionParts(expanded);
     } else {
-      // Default standard exam sections: Q1 MCQs (SECTION – I), Q2 Short (SECTION – II), Q3 Long (SECTION – III)
-      const sec1Id = generateId();
-      const sec2Id = generateId();
-      const sec3Id = generateId();
-
-      const defaultSections: PaperPatternSection[] = [
-        {
-          id: sec1Id,
-          type: 'MCQ',
-          heading: 'SECTION – I',
-          title: getAutoTitle('MCQ', 10, 1, 0, isEnglishSubject) || 'Q1. Attempt all. Circle the correct answer',
-          titleUrdu: getAutoUrduTitle('MCQ', 10, 1, 0) || 'سوال نمبر 1۔ درست جواب کے گرد دائرہ لگائیں۔',
-          titleFontSize: 10,
-          hideSectionMarks: false,
-          hideSubPartMarks: false,
-          questionCount: 10,
-          attemptCount: 10,
-          marksPerQuestion: 1,
-          specificChapters: []
-        },
-        {
-          id: sec2Id,
-          type: 'Short',
-          heading: 'SECTION – II',
-          title: getAutoTitle('Short', 5, 2, 1, isEnglishSubject) || 'Q2. Write short answers to any 5 questions.',
-          titleUrdu: getAutoUrduTitle('Short', 5, 2, 1) || 'سوال نمبر 2۔ کوئی سے 5 مختصر سوالات کے جوابات دیں۔',
-          titleFontSize: 10,
-          hideSectionMarks: false,
-          hideSubPartMarks: false,
-          questionCount: 8,
-          attemptCount: 5,
-          marksPerQuestion: 2,
-          specificChapters: []
-        },
-        {
-          id: sec3Id,
-          type: 'Long',
-          heading: 'SECTION – III',
-          title: getAutoTitle('Long', 2, 5, 2, isEnglishSubject) || 'Q3. Attempt any 2 questions.',
-          titleUrdu: getAutoUrduTitle('Long', 2, 5, 2) || 'سوال نمبر 3۔ کوئی سے 2 تفصیلی سوالات کے جوابات دیں۔',
-          titleFontSize: 10,
-          hideSectionMarks: false,
-          hideSubPartMarks: false,
-          questionCount: 3,
-          attemptCount: 2,
-          marksPerQuestion: 5,
-          specificChapters: []
-        }
-      ];
-
+      // No predefined Board Pattern exists for this subject -> build from selected topics' available types
+      const fallbackTypes = topicAvailableTypes.length > 0 ? topicAvailableTypes : ['MCQ', 'Short', 'Long'];
+      const built = sortSectionsByStandardSequence(
+        fallbackTypes.map((type, idx) => buildSectionFromType(type, idx)),
+        isEnglishSubject
+      );
       setPatternName(`${subject || 'Class'} Custom Test Pattern`);
       setTimeAllowed('2:00 Hours');
-      setSections(defaultSections);
+      setSections(built);
       setCustomTitleModes({});
       setExpandedSectionParts({});
     }
-  }, [isOpen, initialPattern, subject, isEnglishSubject]);
+  }, [isOpen, initialPattern, boardPattern, subject, isEnglishSubject, availableChapters, scopedQuestionPool, isLoadingQuestionPool, topicAvailableTypes]);
 
   // Close chapter dropdowns if clicked outside
   useEffect(() => {
@@ -183,19 +424,29 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
   }, [isOpen]);
 
   const handleAddSection = () => {
+    userHasEditedRef.current = true;
     const sectionId = generateId();
-    // Default smart type selection: if no MCQ exists, default to MCQ; otherwise Short or Long
-    const hasMCQ = sections.some(s => s.type.toUpperCase() === 'MCQ');
-    const shortCount = sections.filter(s => s.type.toUpperCase() === 'SHORT').length;
-    const type = !hasMCQ ? 'MCQ' : (shortCount < 3 ? 'Short' : 'Long');
-    const defaultCount = type.toUpperCase() === 'MCQ' ? 10 : (type.toUpperCase() === 'SHORT' ? 8 : 3);
-    const defaultAttempt = type.toUpperCase() === 'MCQ' ? 10 : (type.toUpperCase() === 'SHORT' ? 5 : 2);
-    const defaultMarks = type.toUpperCase() === 'MCQ' ? 1 : (type.toUpperCase() === 'SHORT' ? 2 : 5);
+    // Pick the next available type from the user's selected subject & topics (preferring one not yet added)
+    const unusedType = topicAvailableTypes.find(
+      t => !sections.some(s => matchesQuestionType(s.type, t, isEnglishSubject))
+    );
+    const type = unusedType || topicAvailableTypes[0] || 'Short';
+
+    // Borrow defaults from subject's Full Board Pattern if a matching section exists
+    const boardTemplate = boardPattern?.sections?.find(bs =>
+      matchesQuestionType(type, bs.type, isEnglishSubject)
+    );
+
+    const isMcq = matchesQuestionType(type, 'MCQ', isEnglishSubject);
+    const isShort = matchesQuestionType(type, 'SHORT', isEnglishSubject);
+    const defaultCount = boardTemplate?.questionCount || (isMcq ? 10 : isShort ? 8 : 3);
+    const defaultAttempt = boardTemplate?.attemptCount || (isMcq ? 10 : isShort ? 5 : 2);
+    const defaultMarks = boardTemplate?.marksPerQuestion || (isMcq ? 1 : isShort ? 2 : 5);
     const index = sections.length;
 
-    const defaultHeading = getAutoSectionHeading(type);
-    const autoTitle = getAutoTitle(type, defaultAttempt, defaultMarks, index, isEnglishSubject);
-    const autoUrduTitle = getAutoUrduTitle(type, defaultAttempt, defaultMarks, index);
+    const defaultHeading = boardTemplate?.heading || getAutoSectionHeading(type);
+    const autoTitle = boardTemplate?.title || getAutoTitle(type, defaultAttempt, defaultMarks, index, isEnglishSubject);
+    const autoUrduTitle = boardTemplate?.titleUrdu || getAutoUrduTitle(type, defaultAttempt, defaultMarks, index);
 
     const newSection: PaperPatternSection = {
       id: sectionId,
@@ -212,10 +463,16 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
       specificChapters: []
     };
 
-    // Automatically sort all sections so MCQ comes first, then Short, then Long!
+    // Keep sections strictly in the subject's Board Pattern sequence
     setSections(prev => {
       const combined = [...prev, newSection];
-      return sortSectionsByStandardSequence(combined, isEnglishSubject);
+      return sortSectionsByBoardSequence(
+        combined,
+        boardPattern,
+        isEnglishSubject,
+        sortSectionsByStandardSequence,
+        getSectionSortRank
+      );
     });
   };
 
@@ -231,6 +488,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
   };
 
   const handleUpdateSection = (id: string, field: keyof PaperPatternSection, value: any) => {
+    userHasEditedRef.current = true;
     setSections(prev => {
       const updated = prev.map((s, idx) => {
         if (s.id !== id) return s;
@@ -251,13 +509,13 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
           nextSection.attemptCount = nextSection.questionCount;
         }
 
-        // When section type changes, auto-assign SECTION – I / II / III and clear subParts if not Long
+        // When section type changes, auto-assign heading and clear stale subParts if type changed
         if (field === 'type') {
           const autoHeading = getAutoSectionHeading(String(value));
           if (autoHeading !== 'None') {
             nextSection.heading = autoHeading;
           }
-          if (String(value).toUpperCase() !== 'LONG') {
+          if (!matchesQuestionType(String(value), s.type, isEnglishSubject)) {
             nextSection.subParts = [];
             setExpandedSectionParts(p => ({ ...p, [id]: false }));
           }
@@ -285,9 +543,15 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
         return nextSection;
       });
 
-      // If section type changed, immediately re-sort so it moves to proper position (MCQ -> Short -> Long)
+      // If section type changed, immediately re-sort into the subject's Board Pattern sequence
       if (field === 'type') {
-        return sortSectionsByStandardSequence(updated, isEnglishSubject);
+        return sortSectionsByBoardSequence(
+          updated,
+          boardPattern,
+          isEnglishSubject,
+          sortSectionsByStandardSequence,
+          getSectionSortRank
+        );
       }
 
       return updated;
@@ -299,32 +563,58 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
   };
 
   const handleAddPart = (sectionId: string) => {
+    userHasEditedRef.current = true;
     setSections(prev => prev.map(s => {
       if (s.id !== sectionId) return s;
-      // Only Long questions can have sub-parts
-      if (s.type.toUpperCase() !== 'LONG') return s;
+      const isMCQSec = s.type.toUpperCase() === 'MCQ';
+      const isLongSec = s.type.toUpperCase() === 'LONG';
+      const hasExistingSubParts = Boolean(s.subParts && s.subParts.length > 0);
+      if (!isLongSec && !isMCQSec && !hasExistingSubParts) return s;
 
       const parts = [...(s.subParts || [])];
       const nextLabelChar = String.fromCharCode(97 + parts.length);
 
+      let partType = s.type;
+      let partLabel = `(${nextLabelChar})`;
+      if (isMCQSec && isEnglishSubject) {
+        const unusedSubtype = topicEnglishMcqSubtypes.find(
+          st => !parts.some(p => (p.type || '').toLowerCase() === st.toLowerCase())
+        );
+        partType = unusedSubtype || topicEnglishMcqSubtypes[parts.length % topicEnglishMcqSubtypes.length] || 'Verb';
+        partLabel = ENGLISH_SUBTYPE_INSTRUCTIONS[partType] || partLabel;
+      }
+
       parts.push({
         id: generateId(),
-        label: `(${nextLabelChar})`,
-        marks: 0,
-        type: s.type,
+        label: partLabel,
+        marks: isMCQSec ? 1 : 0,
+        type: partType,
         specificChapters: [],
-        questionCount: 1,
-        attemptCount: 1,
+        questionCount: isMCQSec ? 5 : 1,
+        attemptCount: isMCQSec ? 5 : 1,
         isAlternative: false
       });
+
+      if (isMCQSec) {
+        const totalPartQs = parts.reduce((acc, p) => acc + (p.questionCount || 0), 0);
+        const totalPartAttempts = parts.reduce((acc, p) => acc + (p.attemptCount || 0), 0);
+        return {
+          ...s,
+          subParts: parts,
+          questionCount: totalPartQs,
+          attemptCount: totalPartAttempts
+        };
+      }
 
       return { ...s, subParts: parts };
     }));
   };
 
   const handleUpdatePart = (sectionId: string, partId: string, field: keyof PaperPatternSectionPart, value: any) => {
+    userHasEditedRef.current = true;
     setSections(prev => prev.map(s => {
       if (s.id !== sectionId) return s;
+      const isMCQSec = s.type.toUpperCase() === 'MCQ';
 
       const parts = s.subParts?.map(p => {
         if (p.id !== partId) return p;
@@ -335,6 +625,11 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
         }
 
         const updatedPart = { ...p, [field]: nextValue };
+        if (field === 'type' && isEnglishSubject && isMCQSec) {
+          const instruction = ENGLISH_SUBTYPE_INSTRUCTIONS[String(value)];
+          if (instruction) updatedPart.label = instruction;
+        }
+
         const maxPartQs = getMaxQuestionsForType(updatedPart.type || s.type);
         if ((updatedPart.questionCount || 0) > maxPartQs) {
           updatedPart.questionCount = maxPartQs;
@@ -345,16 +640,34 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
         return updatedPart;
       });
 
-      const totalPartMarks = parts?.reduce((acc, p) => acc + (p.marks || 0), 0) || s.marksPerQuestion;
+      if (isMCQSec && parts) {
+        const totalPartQs = parts.reduce((acc, p) => acc + (p.questionCount || 0), 0);
+        const totalPartAttempts = parts.reduce((acc, p) => acc + (p.attemptCount || 0), 0);
+        return {
+          ...s,
+          subParts: parts,
+          questionCount: totalPartQs || s.questionCount,
+          attemptCount: totalPartAttempts || s.attemptCount
+        };
+      }
+
+      const totalPartMarks = calculateMarksFromSubParts(parts, s.marksPerQuestion);
       return { ...s, subParts: parts, marksPerQuestion: totalPartMarks };
     }));
   };
 
   const handleRemovePart = (sectionId: string, partId: string) => {
+    userHasEditedRef.current = true;
     setSections(prev => prev.map(s => {
       if (s.id !== sectionId) return s;
+      const isMCQSec = s.type.toUpperCase() === 'MCQ';
       const parts = s.subParts?.filter(p => p.id !== partId);
-      const totalPartMarks = parts?.reduce((acc, p) => acc + (p.marks || 0), 0) || s.marksPerQuestion;
+      if (isMCQSec && parts && parts.length > 0) {
+        const totalPartQs = parts.reduce((acc, p) => acc + (p.questionCount || 0), 0);
+        const totalPartAttempts = parts.reduce((acc, p) => acc + (p.attemptCount || 0), 0);
+        return { ...s, subParts: parts, questionCount: totalPartQs, attemptCount: totalPartAttempts };
+      }
+      const totalPartMarks = calculateMarksFromSubParts(parts, s.marksPerQuestion);
       return { ...s, subParts: parts, marksPerQuestion: totalPartMarks };
     }));
   };
@@ -365,9 +678,16 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
       return;
     }
 
+    userHasEditedRef.current = true;
     setSections(prev => {
       const filtered = prev.filter(s => s.id !== id);
-      return sortSectionsByStandardSequence(filtered, isEnglishSubject);
+      return sortSectionsByBoardSequence(
+        filtered,
+        boardPattern,
+        isEnglishSubject,
+        sortSectionsByStandardSequence,
+        getSectionSortRank
+      );
     });
     setCustomTitleModes(prev => {
       const next = { ...prev };
@@ -387,8 +707,14 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
     }
 
     setIsSaving(true);
-    // Guarantee correct sequence before applying: MCQ -> Short -> Long
-    const sortedSections = sortSectionsByStandardSequence(sections, isEnglishSubject);
+    // Guarantee strict Board Pattern sequence before applying
+    const sortedSections = sortSectionsByBoardSequence(
+      sections,
+      boardPattern,
+      isEnglishSubject,
+      sortSectionsByStandardSequence,
+      getSectionSortRank
+    );
     const calculatedTotal = sortedSections.reduce(
       (acc, s) => acc + (s.attemptCount * s.marksPerQuestion), 
       0
@@ -398,7 +724,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
     const patternObj: PaperPattern = {
       id: patternId,
       name: patternName.trim(),
-      description: 'Custom pattern configured by user',
+      description: boardPattern?.name ? `Customized from ${boardPattern.name}` : 'Custom pattern configured by user',
       totalMarks: calculatedTotal,
       timeAllowed: timeAllowed,
       classLevel: classLevel,
@@ -413,6 +739,51 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
       setIsSaving(false);
     }
   };
+
+  const chapterNumbersDisplay = useMemo(() => {
+    if (!availableChapters || availableChapters.length === 0) return 'None';
+    const labels = availableChapters
+      .map(ch => {
+        const match = ch.name.match(/\d+/);
+        return match ? match[0] : ch.name;
+      })
+      .sort((a, b) => {
+        const na = parseInt(a, 10);
+        const nb = parseInt(b, 10);
+        if (!isNaN(na) && !isNaN(nb)) return na - nb;
+        return a.localeCompare(b);
+      });
+    return `Ch ${labels.join(', ')}`;
+  }, [availableChapters]);
+
+  const bankCounts = useMemo(() => {
+    const entries = topicAvailableTypes
+      .map(type => ({
+        type,
+        count: scopedQuestionPool.filter(q => matchesQuestionType(q.type, type, isEnglishSubject)).length
+      }))
+      .filter(e => e.count > 0);
+
+    const compactLabel = entries.length > 0
+      ? entries
+          .slice(0, 3)
+          .map(e => {
+            const upper = e.type.toUpperCase();
+            const shortTag = upper === 'MCQ' ? 'M' : upper === 'SHORT' ? 'S' : upper === 'LONG' ? 'L' : e.type;
+            return `${shortTag}:${e.count}`;
+          })
+          .join(' · ') + (entries.length > 3 ? ` +${entries.length - 3}` : '')
+      : '0 Types';
+
+    const fullTooltip = entries.map(e => `${e.type}: ${e.count}`).join(' | ');
+
+    return {
+      total: scopedQuestionPool.length,
+      entries,
+      compactLabel,
+      fullTooltip
+    };
+  }, [scopedQuestionPool, topicAvailableTypes, isEnglishSubject]);
 
   if (!isOpen) return null;
 
@@ -444,7 +815,9 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                   </span>
                 </h2>
                 <p className="hidden lg:block text-xs text-theme-text-muted mt-0.5">
-                  Configure MCQs (Section I), Short Questions (Section II), Long Questions (Section III) & Titles.
+                  {boardPattern?.name
+                    ? `Board Pattern Base: ${boardPattern.name} • Showing only selected chapters/topics' types in Board sequence.`
+                    : `Showing only selected chapters/topics' question types in Board sequence.`}
                 </p>
               </div>
             </div>
@@ -461,9 +834,9 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
 
         {/* SCROLLABLE BODY (Unified smooth scroll on Mobile; fixed top bars + scrollable sections on Desktop) */}
         <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden lg:flex lg:flex-col overscroll-contain pr-0.5 lg:pr-0 custom-scrollbar">
-          {/* TOP CONFIG BAR: Pattern Name, Time, Total Marks Summary */}
-          <div className="grid grid-cols-2 md:grid-cols-12 gap-2.5 sm:gap-3 p-3 my-2.5 sm:my-3 bg-gray-900/80 rounded-xl border border-gray-700/80 lg:shrink-0 items-center">
-            <div className="col-span-2 md:col-span-5">
+          {/* TOP CONFIG BAR: Pattern Name, Time, Selected Chapters, Bank Qs Breakdown, Paper Qs, Total Marks */}
+          <div className="grid grid-cols-2 lg:grid-cols-12 gap-2.5 sm:gap-3 p-3 my-2.5 sm:my-3 bg-gray-900/80 rounded-xl border border-gray-700/80 lg:shrink-0 items-center">
+            <div className="col-span-2 lg:col-span-4">
               <label className="text-[10px] font-black uppercase text-theme-text-muted tracking-wider block mb-1">
                 Pattern Title
               </label>
@@ -476,7 +849,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
               />
             </div>
 
-            <div className="col-span-1 md:col-span-3">
+            <div className="col-span-2 sm:col-span-1 lg:col-span-2">
               <label className="text-[10px] font-black uppercase text-theme-text-muted tracking-wider block mb-1 flex items-center gap-1">
                 <Clock size={12} className="text-gold-500" /> Time Allowed
               </label>
@@ -485,19 +858,42 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                 value={timeAllowed}
                 onChange={e => setTimeAllowed(e.target.value)}
                 placeholder="e.g. 2:00 Hours"
-                className="w-full bg-gray-800 text-theme-text-main text-xs px-3 py-2 rounded-lg border border-gray-700 outline-none focus:border-gold-500 transition-colors"
+                className="w-full bg-gray-800 text-theme-text-main text-xs font-semibold px-3 py-2 rounded-lg border border-gray-700 outline-none focus:border-gold-500 transition-colors"
               />
             </div>
 
-            <div className="col-span-1 md:col-span-4 flex items-center justify-end gap-2.5 sm:gap-3 pl-2 md:border-l border-gray-700">
-              <div className="text-right">
-                <span className="text-[8px] sm:text-[9px] uppercase font-black tracking-widest text-theme-text-muted block">Total Qs</span>
-                <span className="text-base sm:text-lg font-black text-[#0F172A]">{totalQuestionsCount}</span>
+            <div className="col-span-2 sm:col-span-1 lg:col-span-6 flex flex-wrap sm:flex-nowrap items-center justify-between lg:justify-end gap-2.5 sm:gap-3.5 pt-2 sm:pt-0 border-t sm:border-t-0 lg:border-l border-gray-700 lg:pl-3">
+              <div
+                className="text-left sm:text-right min-w-0"
+                title={availableChapters.map(c => c.name).join(', ')}
+              >
+                <span className="text-[8px] sm:text-[9px] uppercase font-black tracking-widest text-theme-text-muted block">Chapters</span>
+                <span className="text-base sm:text-lg font-black text-[#0F172A] tabular-nums leading-tight block">{availableChapters.length}</span>
+                <span className="text-[10px] font-semibold text-slate-600 block truncate max-w-[90px] sm:max-w-[105px]">
+                  {chapterNumbersDisplay}
+                </span>
               </div>
-              <div className="h-7 sm:h-8 w-px bg-gray-700" />
+              <div className="h-9 w-px bg-gray-700 hidden sm:block" />
+              <div className="text-left sm:text-right" title={bankCounts.fullTooltip}>
+                <span className="text-[8px] sm:text-[9px] uppercase font-black tracking-widest text-theme-text-muted block">Bank Qs</span>
+                <span className="text-base sm:text-lg font-black text-[#0F172A] tabular-nums leading-tight block">
+                  {isLoadingQuestionPool ? '...' : bankCounts.total}
+                </span>
+                <span className="text-[10px] font-bold text-[#94703C] tabular-nums whitespace-nowrap block truncate max-w-[140px]">
+                  {isLoadingQuestionPool ? 'Loading...' : bankCounts.compactLabel}
+                </span>
+              </div>
+              <div className="h-9 w-px bg-gray-700" />
               <div className="text-right">
-                <span className="text-[8px] sm:text-[9px] uppercase font-black tracking-widest text-gold-500 block">Total Marks</span>
-                <span className="text-xl sm:text-2xl font-black text-gold-500 leading-none">{totalCalculatedMarks}</span>
+                <span className="text-[8px] sm:text-[9px] uppercase font-black tracking-widest text-theme-text-muted block">Paper Qs</span>
+                <span className="text-base sm:text-lg font-black text-[#0F172A] tabular-nums leading-tight block">{totalQuestionsCount}</span>
+                <span className="text-[10px] font-semibold text-slate-500 block whitespace-nowrap">In Pattern</span>
+              </div>
+              <div className="h-9 w-px bg-gray-700" />
+              <div className="text-right">
+                <span className="text-[8px] sm:text-[9px] uppercase font-black tracking-widest text-[#B0894F] block">Total Marks</span>
+                <span className="text-xl sm:text-2xl font-black text-[#B0894F] tabular-nums leading-none block">{totalCalculatedMarks}</span>
+                <span className="text-[10px] font-semibold text-[#94703C] block whitespace-nowrap">Exam Total</span>
               </div>
             </div>
           </div>
@@ -531,13 +927,27 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
 
           {/* SECTIONS LIST */}
           <div className="space-y-3 my-1 pb-2 lg:pb-0 lg:overflow-y-auto lg:pr-1 custom-scrollbar lg:flex-1 lg:min-h-0">
+          {isLoadingQuestionPool && sections.length === 0 && (
+            <div className="py-12 text-center text-xs font-bold text-theme-text-muted uppercase tracking-widest">
+              Loading Board Pattern & Selected Topics...
+            </div>
+          )}
           {sections.map((s, idx) => {
-            const isCustomType = !PREDEFINED_TYPES.includes(s.type) && !ENGLISH_SPECIFIC_TYPES.includes(s.type);
+            // Strictly show ONLY the types available in the user's selected subject & topics (plus current section type so select never breaks)
+            const typesToRender = deduplicateTypes([
+              ...topicAvailableTypes,
+              ...(s.type ? [s.type] : [])
+            ]);
+            const matchedTypeOption = typesToRender.find(
+              t => t.toLowerCase() === (s.type || '').trim().toLowerCase()
+            );
+            const isCustomType = !matchedTypeOption;
             const isCustomTitleMode = customTitleModes[s.id] || isCustomType;
-            const rawSuggestions = TYPE_TITLE_MAPPING[s.type] || [];
+            const rawSuggestions = TYPE_TITLE_MAPPING[s.type] || TYPE_TITLE_MAPPING[matchedTypeOption || ''] || [];
             const isExpanded = expandedSectionParts[s.id];
             const isMCQ = s.type.toUpperCase() === 'MCQ';
             const isLong = s.type.toUpperCase() === 'LONG';
+            const supportsSubParts = isLong || Boolean(s.subParts && s.subParts.length > 0) || (isMCQ && isEnglishSubject);
 
             const baseSuggestions = rawSuggestions.map(rs => {
               const isUrduType = isUrdu(s.type);
@@ -565,8 +975,6 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
               ...baseSuggestions,
               ...(outOfSuggestion ? [outOfSuggestion] : [])
             ]));
-
-            const typesToRender = isEnglishSubject ? ENGLISH_SPECIFIC_TYPES : PREDEFINED_TYPES;
 
             return (
               <div key={s.id} className="space-y-2">
@@ -613,8 +1021,8 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                       </div>
                     ) : (
                       <select
-                        value={s.type}
-                        onChange={e => handleUpdateSection(s.id, 'type', e.target.value === 'OTHER' ? '' : e.target.value)}
+                        value={matchedTypeOption || s.type}
+                        onChange={e => handleUpdateSection(s.id, 'type', e.target.value)}
                         className={`w-full bg-gray-800 text-theme-text-main text-[11px] lg:text-[10px] p-2 lg:p-1.5 rounded-lg border border-gray-700 outline-none focus:border-gold-500 cursor-pointer font-bold ${isUrdu(s.type) ? 'font-urdu' : ''}`}
                       >
                         {typesToRender.map(t => (
@@ -622,7 +1030,6 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                             {t}
                           </option>
                         ))}
-                        <option value="OTHER" className="bg-gray-800">Other...</option>
                       </select>
                     )}
                   </div>
@@ -789,21 +1196,22 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                       onChange={chapters => handleUpdateSection(s.id, 'specificChapters', chapters)}
                       isOpen={openChapterDropdownId === s.id}
                       onToggle={() => setOpenChapterDropdownId(openChapterDropdownId === s.id ? null : s.id)}
+                      emptyLabel={`All Selected (${availableChapters.length})`}
                     />
                   </div>
 
-                  {/* ACTIONS (Mobile: 4 cols, Desktop: 1 col) - Sub-parts ONLY available for Long Questions */}
+                  {/* ACTIONS (Mobile: 4 cols, Desktop: 1 col) */}
                   <div className="col-span-4 lg:col-span-1">
                     <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-theme-text-sub text-center mb-1">
                       Actions
                     </label>
                     <div className="flex justify-center items-center gap-1 bg-gray-800/60 lg:bg-transparent p-1 lg:p-0 rounded-lg border border-gray-700/60 lg:border-0">
-                      {isLong && (
+                      {supportsSubParts && (
                         <button
                           type="button"
                           onClick={() => handleToggleParts(s.id)}
                           className={`p-1.5 rounded transition-all ${isExpanded ? 'bg-gold-500 text-black' : 'text-gold-500 hover:bg-gold-500/10'}`}
-                          title="Configure Long Question Sub-parts (a, b) or Alternatives (OR)"
+                          title="Configure Sub-parts (a, b) or Alternatives (OR)"
                         >
                           <ListTree size={15} />
                         </button>
@@ -820,12 +1228,12 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                   </div>
                 </div>
 
-                {/* EXPANDED SUB-PARTS (ONLY FOR LONG QUESTIONS) */}
-                {isLong && isExpanded && (
+                {/* EXPANDED SUB-PARTS (LONG, ENGLISH MCQS, AND BOARD OR-SECTIONS) */}
+                {supportsSubParts && isExpanded && (
                   <div className="ml-2 lg:ml-6 p-3 bg-gray-850/80 border border-gold-500/30 rounded-xl animate-fadeIn space-y-2">
                     <div className="flex justify-between items-center mb-1 text-[10px] font-black uppercase tracking-widest text-gold-500">
                       <div className="flex items-center gap-2">
-                        <span>Manage Sub-parts (a, b) for Long Question {idx + 1}</span>
+                        <span>Manage Sub-parts for Question {idx + 1} ({s.type})</span>
                       </div>
                       <button
                         type="button"
@@ -849,7 +1257,16 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                       </div>
 
                       {s.subParts?.map((part, pIdx) => {
-                        const partTypes = isEnglishSubject ? ENGLISH_SPECIFIC_TYPES : PREDEFINED_TYPES;
+                        const basePartTypes = (isMCQ && isEnglishSubject)
+                          ? topicEnglishMcqSubtypes
+                          : typesToRender;
+                        const partTypes = deduplicateTypes([
+                          ...basePartTypes,
+                          ...(part.type ? [part.type] : [])
+                        ]);
+                        const matchedPartType = partTypes.find(
+                          pt => pt.toLowerCase() === (part.type || s.type || '').trim().toLowerCase()
+                        );
                         const maxPartQuestions = getMaxQuestionsForType(part.type || s.type);
 
                         return (
@@ -857,7 +1274,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                             <div className="col-span-6 lg:col-span-2">
                               <label className="block lg:hidden text-[8px] font-black uppercase text-theme-text-sub mb-0.5">Type</label>
                               <select
-                                value={part.type || s.type}
+                                value={matchedPartType || part.type || s.type}
                                 onChange={e => handleUpdatePart(s.id, part.id, 'type', e.target.value)}
                                 className="w-full bg-gray-900 border border-gray-700 rounded p-1 text-[10px] text-theme-text-main outline-none focus:border-gold-500 font-bold"
                               >
@@ -920,6 +1337,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                                 onChange={chapters => handleUpdatePart(s.id, part.id, 'specificChapters', chapters)}
                                 isOpen={openChapterDropdownId === part.id}
                                 onToggle={() => setOpenChapterDropdownId(openChapterDropdownId === part.id ? null : part.id)}
+                                emptyLabel={`All Selected (${availableChapters.length})`}
                               />
                             </div>
 

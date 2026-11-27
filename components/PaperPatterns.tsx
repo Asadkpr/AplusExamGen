@@ -3,6 +3,15 @@ import { User, PaperPattern, PaperPatternSection, PaperPatternSectionPart, Chapt
 import { getPatterns, savePattern, deletePattern, subscribeToPatterns } from '../services/patternService';
 import { getSubjects } from '../services/subjectService';
 import { getChapters } from '../services/chapterService';
+import {
+  DEFAULT_PREDEFINED_TYPES,
+  DEFAULT_ENGLISH_TYPES,
+  DEFAULT_ENGLISH_MCQ_SUBTYPES,
+  getQuestionTypesForSubject,
+  getCachedQuestionTypesForSubjectSync,
+  registerQuestionTypes,
+  deduplicateTypes
+} from '../services/questionTypeService';
 import { useBackHandler, pushBackGuard } from '../services/backNavigationService';
 import { Button } from './Button';
 import { Input } from './Input';
@@ -21,19 +30,12 @@ interface PaperPatternsProps {
   onUsePattern?: (pattern: PaperPattern) => void;
 }
 
-// Standardized list with user-friendly casing
-export const PREDEFINED_TYPES = [
-  'MCQ', 'Short', 'Long', 'Numerical', 'Letter', 'Application', 'Story', 'Dialogue', 'Punctuation', 
-  'Pair of words', 'Translate passage In urdu', 'Translate passage to English', 'Essay',
-  'تشریح اشعار', 'سیاق و سباق کے حوالے سے تشریح', 'سبق کا خلاصہ', 'نظم کا مرکزی خیال',
-  'مکالمہ', 'درخواست', 'تلخیص نگاری', 'الفاظ معنی', 'آیات کا ترجمہ', 'احادیث کی تشریح'
-];
+// Standardized list with user-friendly casing (backed by questionTypeService)
+export const PREDEFINED_TYPES = DEFAULT_PREDEFINED_TYPES;
 
-export const ENGLISH_SPECIFIC_TYPES = [
-  'MCQ', 'Short', 'Long', 'Translate', 'Summary', 'Idioms', 'Essay', 'Passage', 'Sentences', 'Alternate', 'Voice', 'Paraphrase', 'Letter', 'Story', 'Dialogue'
-];
+export const ENGLISH_SPECIFIC_TYPES = DEFAULT_ENGLISH_TYPES;
 
-export const ENGLISH_MCQ_SUBTYPES = ['Verb', 'Spelling', 'Meaning', 'Grammar'];
+export const ENGLISH_MCQ_SUBTYPES = DEFAULT_ENGLISH_MCQ_SUBTYPES;
 
 export const ENGLISH_SUBTYPE_INSTRUCTIONS: Record<string, string> = {
   'Verb': 'Choose the correct form of verb and fill up the bubbles.',
@@ -322,7 +324,8 @@ export const ChapterSelector: React.FC<{
   isOpen: boolean;
   onToggle: () => void;
   id: string;
-}> = ({ selectedChapters, availableChapters, onChange, isOpen, onToggle, id }) => {
+  emptyLabel?: string;
+}> = ({ selectedChapters, availableChapters, onChange, isOpen, onToggle, id, emptyLabel = 'Select Chapters...' }) => {
   const getChapterNumber = (name: string) => {
     const match = name.match(/\d+/);
     return match ? match[0] : name;
@@ -348,20 +351,34 @@ export const ChapterSelector: React.FC<{
     .join(', ');
 
   return (
-    <div className="relative chapter-dropdown-container">
+    <div className="relative chapter-dropdown-container" data-selector-id={id}>
       <div 
         onClick={onToggle}
-        className={`w-full bg-gray-800 text-theme-text-main text-[10px] p-2 rounded-lg border cursor-pointer flex justify-between items-center min-h-[32px] ${isOpen ? 'border-gold-500' : 'border-gray-700'}`}
+        className={`w-full bg-white text-[#0F172A] text-[10px] p-2 rounded-lg border cursor-pointer flex justify-between items-center min-h-[32px] transition-colors ${isOpen ? 'border-[#C29B61] ring-1 ring-[#C29B61]/30' : 'border-gray-700 hover:border-[#C29B61]/70'}`}
       >
-        <span className="truncate max-w-[100px]">
-          {selectedDisplay || <span className="text-gray-500 italic">Select Chapters...</span>}
+        <span className="truncate max-w-[110px] font-bold">
+          {selectedDisplay || <span className="text-slate-500 italic font-medium">{emptyLabel}</span>}
         </span>
-        <ChevronDown size={12} className={`transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+        <ChevronDown size={12} className={`text-slate-500 shrink-0 transition-transform ${isOpen ? 'rotate-180 text-[#B0894F]' : ''}`} />
       </div>
       {isOpen && (
-        <div className="absolute top-full left-0 z-[110] mt-1 bg-gray-800 border border-gold-500/50 rounded-lg shadow-2xl max-h-60 overflow-y-auto custom-scrollbar p-2 animate-scaleIn min-w-full md:min-w-[300px]">
+        <div className="absolute top-full left-0 z-[110] mt-1 bg-white border border-[#C29B61]/60 rounded-lg shadow-2xl max-h-60 overflow-y-auto custom-scrollbar p-1.5 animate-scaleIn min-w-full md:min-w-[290px]">
+          {selectedChapters.length > 0 && availableChapters.length > 0 && (
+            <div className="flex items-center justify-between px-2 py-1 mb-1 border-b border-slate-200">
+              <span className="text-[9px] font-bold uppercase tracking-wider text-slate-500">
+                {selectedChapters.length} pinned
+              </span>
+              <button
+                type="button"
+                onClick={() => onChange([])}
+                className="text-[9px] font-bold text-[#94703C] hover:text-[#0F172A] transition-colors"
+              >
+                Use All Selected
+              </button>
+            </div>
+          )}
           {availableChapters.length === 0 ? (
-            <div className="text-[10px] text-gray-500 p-2 italic">No chapters found</div>
+            <div className="text-[10px] text-slate-500 p-2 italic">No chapters selected</div>
           ) : (
             availableChapters.map(ch => {
               const chapterNumber = getChapterNumber(ch.name);
@@ -370,12 +387,12 @@ export const ChapterSelector: React.FC<{
                 <div 
                   key={ch.id} 
                   onClick={() => toggleChapter(ch.name)}
-                  className={`flex items-start gap-2 p-2 rounded cursor-pointer hover:bg-gray-750 transition-colors ${isSelected ? 'text-gold-500' : 'text-theme-text-muted'}`}
+                  className={`flex items-start gap-2 p-2 rounded-md cursor-pointer transition-colors ${isSelected ? 'text-[#94703C] bg-[#FBF6EE]' : 'text-[#0F172A] hover:bg-slate-50'}`}
                 >
-                  <div className="shrink-0 mt-0.5">
+                  <div className={`shrink-0 mt-0.5 ${isSelected ? 'text-[#B0894F]' : 'text-slate-400'}`}>
                     {isSelected ? <CheckSquare size={14} /> : <Square size={14} />}
                   </div>
-                  <span className="text-[10px] font-bold leading-tight">{ch.name}</span>
+                  <span className="text-[11px] font-bold leading-tight">{ch.name}</span>
                 </div>
               );
             })
@@ -413,6 +430,7 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
   const [expandedSectionParts, setExpandedSectionParts] = useState<Record<string, boolean>>({});
   const [visiblePatternCount, setVisiblePatternCount] = useState(20);
   const [openChapterDropdownId, setOpenChapterDropdownId] = useState<string | null>(null);
+  const [dynamicSubjectTypes, setDynamicSubjectTypes] = useState<string[]>(PREDEFINED_TYPES);
 
   const handleTitleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>, id: string, field: 'title' | 'titleUrdu') => {
     if (e.key === 'Tab') {
@@ -458,12 +476,25 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
   }, []);
 
   useEffect(() => {
-    if (view === 'CREATE' && formData.classLevel && (editingPattern?.subject || selectedSubject)) {
-      const fetchChapters = async () => {
-        const chapters = await getChapters(editingPattern?.subject || selectedSubject, formData.classLevel, false, true);
+    const activeSubject = editingPattern?.subject || selectedSubject;
+    if (view === 'CREATE' && formData.classLevel && activeSubject) {
+      setDynamicSubjectTypes(getCachedQuestionTypesForSubjectSync(activeSubject));
+      const fetchChaptersAndTypes = async () => {
+        const [chapters, storedTypes] = await Promise.all([
+          getChapters(activeSubject, formData.classLevel, false, true),
+          getQuestionTypesForSubject(activeSubject, true)
+        ]);
         setAvailableChapters(chapters);
+        const chapterTypes = chapters.flatMap(ch => ch.availableQuestionTypes || []);
+        const merged = await getQuestionTypesForSubject(activeSubject, false, chapterTypes);
+        setDynamicSubjectTypes(merged.length > 0 ? merged : storedTypes);
       };
-      fetchChapters();
+      fetchChaptersAndTypes();
+    } else if (activeSubject) {
+      setDynamicSubjectTypes(getCachedQuestionTypesForSubjectSync(activeSubject));
+      getQuestionTypesForSubject(activeSubject, false)
+        .then(types => setDynamicSubjectTypes(types))
+        .catch(() => {});
     }
   }, [view, formData.classLevel, selectedSubject, editingPattern?.subject]);
 
@@ -833,6 +864,20 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
         }
       }
       
+      // Automatically persist any custom/new question types used in this pattern to the database
+      const patternTypesUsed = deduplicateTypes([
+        ...sections.map(s => s.type),
+        ...sections.flatMap(s => (s.subParts || []).map(p => p.type || ''))
+      ]);
+      const typeTargetSubjects = editingPattern
+        ? [editingPattern.subject || selectedSubject, ...formData.selectedSubjects].filter(Boolean)
+        : [selectedSubject, ...formData.selectedSubjects].filter(Boolean);
+      if (patternTypesUsed.length > 0) {
+        await Promise.all(
+          typeTargetSubjects.map(sub => registerQuestionTypes(sub, patternTypesUsed).catch(() => {}))
+        );
+      }
+
       await loadData();
       alert(editingPattern ? "Pattern(s) Updated Successfully!" : "Pattern(s) Created Successfully!");
       setView('LIST');
@@ -1133,9 +1178,15 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
            
            <div className="space-y-4 mb-8">
                {sections.map((s, idx) => {
-                 const isCustomType = !PREDEFINED_TYPES.includes(s.type) && !ENGLISH_SPECIFIC_TYPES.includes(s.type);
+                 const typesToRender = dynamicSubjectTypes.length > 0
+                   ? dynamicSubjectTypes
+                   : (isEnglishSubject ? ENGLISH_SPECIFIC_TYPES : PREDEFINED_TYPES);
+                 const matchedTypeOption = typesToRender.find(
+                   t => t.toLowerCase() === (s.type || '').trim().toLowerCase()
+                 );
+                 const isCustomType = !matchedTypeOption;
                  const isCustomTitleMode = customTitleModes[s.id] || isCustomType;
-                 const rawSuggestions = TYPE_TITLE_MAPPING[s.type] || [];
+                 const rawSuggestions = TYPE_TITLE_MAPPING[s.type] || TYPE_TITLE_MAPPING[matchedTypeOption || ''] || [];
                  const isExpanded = expandedSectionParts[s.id];
                  const isEnglish = (editingPattern?.subject || selectedSubject).toLowerCase() === 'english';
                  const isMCQ = s.type.toUpperCase() === 'MCQ';
@@ -1153,8 +1204,6 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
                    }
                    return `Q${idx + 1}. ${clean}`;
                  });
-
-                 const typesToRender = isEnglishSubject ? ENGLISH_SPECIFIC_TYPES : PREDEFINED_TYPES;
 
                  return (
                    <div key={s.id} className="space-y-2">
@@ -1187,7 +1236,7 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
                             </div>
                           ) : (
                             <select 
-                              value={s.type} 
+                              value={matchedTypeOption || s.type} 
                               onChange={e => handleUpdateSection(s.id, 'type', e.target.value === 'OTHER' ? '' : e.target.value)} 
                               className={`w-full bg-gray-800 text-theme-text-main text-[10px] p-2 rounded-lg border border-gray-700 outline-none ${isUrdu(s.type) ? 'font-urdu' : ''}`}
                             >
@@ -1340,13 +1389,18 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
                                 <div className="col-span-1 text-center">Action</div>
                              </div>
                              {s.subParts?.map((part, pIdx) => {
-                               const partTypes = isEnglishSubject ? (isMCQ ? ENGLISH_MCQ_SUBTYPES : ENGLISH_SPECIFIC_TYPES) : PREDEFINED_TYPES;
+                               const partTypes = isEnglishSubject && isMCQ
+                                 ? deduplicateTypes([...ENGLISH_MCQ_SUBTYPES, ...typesToRender])
+                                 : typesToRender;
+                               const matchedPartType = partTypes.find(
+                                 pt => pt.toLowerCase() === (part.type || s.type || '').trim().toLowerCase()
+                               );
 
                                return (
                                  <div key={part.id} className="grid grid-cols-12 gap-2 items-center bg-gray-950/30 p-2 rounded-lg border border-gray-700/50">
                                     <div className="col-span-2">
                                        <select 
-                                         value={part.type || s.type} 
+                                         value={matchedPartType || part.type || s.type} 
                                          onChange={e => handleUpdatePart(s.id, part.id, 'type', e.target.value)}
                                          className="w-full bg-gray-900 border border-gray-700 rounded p-1.5 text-[10px] text-theme-text-main outline-none focus:border-gold-500 font-bold"
                                        >

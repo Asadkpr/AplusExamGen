@@ -28,11 +28,17 @@ import {
   limit,
   startAfter,
   orderBy,
+  writeBatch,
   QueryDocumentSnapshot
 } from 'firebase/firestore';
 
 import { User } from '../types';
 import { LOCAL_STORAGE_SESSION_KEY } from '../constants';
+import { deletePapersByUserIds, hasUserCreatedRecentPaper, getRecentPaperActivityMap } from './paperService';
+import { createDefaultTrialSubscription, getTodayDateKey, getCurrentMonthKey } from './subscriptionService';
+
+export const INACTIVE_SCHOOL_THRESHOLD_MS = 90 * 24 * 60 * 60 * 1000; // 3 months (90 days)
+const ACTIVITY_TOUCH_THROTTLE_MS = 6 * 60 * 60 * 1000; // 6 hours throttle for passive touches
 
 // Map "admin" username to a real email for Firebase
 const ADMIN_EMAIL = "admin@aplusexamgen.com";
@@ -104,11 +110,65 @@ export const executeAsAdmin = async <T>(operation: () => Promise<T>): Promise<T>
   }
 };
 
+const removeUsersFromLocalBackup = (userIds: Set<string>) => {
+  try {
+    const stored = localStorage.getItem('aplus_all_users_backup');
+    if (stored) {
+      const parsed: User[] = JSON.parse(stored);
+      if (Array.isArray(parsed)) {
+        const remaining = parsed.filter(u => u && !userIds.has(u.id));
+        localStorage.setItem('aplus_all_users_backup', JSON.stringify(remaining));
+        localStorage.setItem('total_users_count', remaining.length.toString());
+        syncService.optimisticUserCountUpdated(remaining.length);
+      }
+    }
+  } catch (_) {}
+};
+
+export const touchUserActivity = async (userId: string, force: boolean = false): Promise<number> => {
+  const now = Date.now();
+  if (!userId || userId === 'local-admin') return now;
+
+  // Throttle passive updates to prevent unnecessary Firestore writes
+  try {
+    const stored = localStorage.getItem(LOCAL_STORAGE_SESSION_KEY);
+    if (stored) {
+      const parsed = JSON.parse(stored) as User;
+      if (parsed?.id === userId) {
+        if (!force && parsed.lastActiveAt && (now - parsed.lastActiveAt < ACTIVITY_TOUCH_THROTTLE_MS)) {
+          return parsed.lastActiveAt;
+        }
+        parsed.lastActiveAt = now;
+        localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(parsed));
+      }
+    }
+  } catch (_) {}
+
+  if (cachedUsers) {
+    cachedUsers = cachedUsers.map(u => (u.id === userId ? { ...u, lastActiveAt: now } : u));
+  }
+
+  try {
+    await setDoc(doc(db, 'users', userId), { lastActiveAt: now }, { merge: true });
+  } catch (_) {}
+
+  return now;
+};
+
 export const deleteUserPermanently = async (userId: string): Promise<boolean> => {
+  if (!userId || userId === 'local-admin') return false;
+
   // Clear cache
   cachedUsers = null;
   cachedUserCount = null;
   syncService.optimisticSchoolDeleted();
+
+  // Delete all saved papers belonging to this school first
+  try {
+    await deletePapersByUserIds([userId]);
+  } catch (paperErr) {
+    console.warn("Failed deleting user's saved papers:", paperErr);
+  }
 
   const operation = async () => {
     await deleteDoc(doc(db, "users", userId));
@@ -116,17 +176,154 @@ export const deleteUserPermanently = async (userId: string): Promise<boolean> =>
   };
 
   try {
+    let ok = false;
     try {
-      return await operation();
+      ok = await operation();
     } catch (e: any) {
       if (e?.code === 'permission-denied' || e?.message?.toLowerCase().includes('permission') || e?.message?.toLowerCase().includes('insufficient')) {
-        return await executeAsAdmin(operation);
+        ok = await executeAsAdmin(operation);
+      } else {
+        throw e;
       }
-      throw e;
     }
+    if (ok) {
+      removeUsersFromLocalBackup(new Set([userId]));
+    }
+    return ok;
   } catch (e) {
     console.error("deleteUserPermanently failed:", e);
     return false;
+  }
+};
+
+export const deleteUsersPermanentlyBulk = async (
+  userIds: string[]
+): Promise<{ deletedUsers: number; deletedPapers: number }> => {
+  const cleanIds = Array.from(
+    new Set(userIds.map(id => String(id || '').trim()).filter(id => id && id !== 'local-admin'))
+  );
+  if (cleanIds.length === 0) return { deletedUsers: 0, deletedPapers: 0 };
+
+  cachedUsers = null;
+  cachedUserCount = null;
+
+  // 1. Delete all saved papers created by these schools
+  let deletedPapers = 0;
+  try {
+    deletedPapers = await deletePapersByUserIds(cleanIds);
+  } catch (err) {
+    console.warn('Bulk paper deletion warning:', err);
+  }
+
+  // 2. Delete all user profile documents from Firestore in batches
+  const deleteUsersBatchOp = async () => {
+    for (let i = 0; i < cleanIds.length; i += 400) {
+      const batch = writeBatch(db);
+      cleanIds.slice(i, i + 400).forEach(uid => {
+        batch.delete(doc(db, 'users', uid));
+      });
+      await batch.commit();
+    }
+    return cleanIds.length;
+  };
+
+  let deletedUsers = 0;
+  try {
+    try {
+      deletedUsers = await deleteUsersBatchOp();
+    } catch (e: any) {
+      if (e?.code === 'permission-denied' || e?.message?.toLowerCase().includes('permission') || e?.message?.toLowerCase().includes('insufficient')) {
+        deletedUsers = await executeAsAdmin(deleteUsersBatchOp);
+      } else {
+        throw e;
+      }
+    }
+  } catch (err) {
+    console.error('deleteUsersPermanentlyBulk failed:', err);
+  }
+
+  if (deletedUsers > 0) {
+    removeUsersFromLocalBackup(new Set(cleanIds));
+  }
+
+  return { deletedUsers, deletedPapers };
+};
+
+/**
+ * Checks whether a school account has been inactive for 3+ months (90 days).
+ * Checks lastActiveAt, createdAt, and paper activity within the last 90 days.
+ * Returns true only if the school has neither logged in nor generated/saved a paper in 90 days.
+ */
+export const isUserInactive3Months = async (user: User): Promise<boolean> => {
+  if (!user || !user.id) return false;
+  const isMasterAdmin =
+    user.email === 'admin' ||
+    user.email === ADMIN_EMAIL ||
+    user.id === 'local-admin';
+  if (isMasterAdmin) return false;
+
+  const now = Date.now();
+  const threshold = INACTIVE_SCHOOL_THRESHOLD_MS;
+  const lastActive = Number(user.lastActiveAt || 0);
+  const created = Number(user.createdAt || 0);
+
+  // If lastActiveAt is recorded and within the last 90 days, school is active
+  if (lastActive > 0 && now - lastActive < threshold) {
+    return false;
+  }
+
+  // If account was created within the last 90 days, school is active
+  if (created > 0 && now - created < threshold) {
+    return false;
+  }
+
+  // If both lastActiveAt and createdAt are older than 90 days (or missing),
+  // check whether they created or saved any paper in the last 90 days
+  const hasPaper = await hasUserCreatedRecentPaper(user.id, now - threshold);
+  if (hasPaper) {
+    // School is active through paper generation! Sync lastActiveAt quietly
+    touchUserActivity(user.id, true).catch(() => {});
+    return false;
+  }
+
+  return true;
+};
+
+/**
+ * Automatically scans and deletes all school accounts that have been inactive for 3+ months,
+ * along with all of their saved papers.
+ */
+export const autoCleanupInactiveSchools = async (): Promise<{ deletedUsers: number; deletedPapers: number }> => {
+  try {
+    const all = await getAllUsers(true);
+    const cleanSchools = all.filter(
+      u => u && u.email !== 'admin' && u.email !== ADMIN_EMAIL && u.id !== 'local-admin'
+    );
+    if (cleanSchools.length === 0) return { deletedUsers: 0, deletedPapers: 0 };
+
+    const sinceMs = Date.now() - INACTIVE_SCHOOL_THRESHOLD_MS;
+    const paperActivityMap: Record<string, number> = await getRecentPaperActivityMap(sinceMs).catch(
+      () => ({} as Record<string, number>)
+    );
+    const now = Date.now();
+
+    const inactiveUserIds: string[] = [];
+    for (const u of cleanSchools) {
+      const paperAt = paperActivityMap[u.id] || 0;
+      const effectiveLastActive = Math.max(u.lastActiveAt || 0, u.createdAt || 0, paperAt);
+      if (effectiveLastActive > 0 && now - effectiveLastActive >= INACTIVE_SCHOOL_THRESHOLD_MS) {
+        inactiveUserIds.push(u.id);
+      }
+    }
+
+    if (inactiveUserIds.length === 0) {
+      return { deletedUsers: 0, deletedPapers: 0 };
+    }
+
+    return await deleteUsersPermanentlyBulk(inactiveUserIds);
+  } catch (err) {
+    console.error('autoCleanupInactiveSchools error:', err);
+    return { deletedUsers: 0, deletedPapers: 0 };
   }
 };
 
@@ -352,6 +549,7 @@ export const registerUser = async (userData: Omit<User, 'id' | 'createdAt' | 'pa
     const userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, userData.password);
     const firebaseUser = userCredential.user;
 
+    const nowTs = Date.now();
     const newUser: User = {
       id: firebaseUser.uid,
       name: userData.name.trim(),
@@ -359,7 +557,16 @@ export const registerUser = async (userData: Omit<User, 'id' | 'createdAt' | 'pa
       mobile: cleanMobile,
       whatsapp: cleanWhatsapp,
       passwordHash: userData.password,
-      createdAt: Date.now(),
+      createdAt: nowTs,
+      lastActiveAt: nowTs,
+      subscription: createDefaultTrialSubscription(nowTs),
+      paperUsage: {
+        dailyDate: getTodayDateKey(new Date(nowTs)),
+        dailyCount: 0,
+        monthlyKey: getCurrentMonthKey(new Date(nowTs)),
+        monthlyCount: 0,
+        totalGenerated: 0,
+      },
     };
 
     // Save detailed profile to Firestore with Fallback
@@ -431,6 +638,18 @@ export const loginUser = async (identifier: string, password: string): Promise<{
       (savedHash === pwd || savedHash === rawPwd || savedHash.trim() === pwd);
 
     if (isPasswordMatch) {
+      // Check if school account is inactive for 3+ months
+      const isInactive = await isUserInactive3Months(dbUser);
+      if (isInactive) {
+        await deleteUserPermanently(dbUser.id);
+        try { await signOut(auth); } catch (_) {}
+        localStorage.removeItem(LOCAL_STORAGE_SESSION_KEY);
+        return {
+          success: false,
+          message: "Aap ka school account pichlay 3 mahino (90 days) se ghair-fa'al (inactive) rehne ki wajah se system se auto-delete kar diya gaya hai. Is account ke tamam saved papers bhi delete kar diye gaye hain. Barah-e-karam naya account register karein."
+        };
+      }
+
       // Attempt Firebase Auth sign-in in the background so auth.currentUser is synced when possible
       if (email.includes('@')) {
         try {
@@ -439,8 +658,11 @@ export const loginUser = async (identifier: string, password: string): Promise<{
           // Ignore Firebase Auth error if password was reset in Firestore DB
         }
       }
-      localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(dbUser));
-      return { success: true, user: dbUser, message: 'Login successful' };
+      const nowTs = Date.now();
+      const updatedDbUser: User = { ...dbUser, lastActiveAt: nowTs };
+      localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(updatedDbUser));
+      touchUserActivity(updatedDbUser.id, true).catch(() => {});
+      return { success: true, user: updatedDbUser, message: 'Login successful' };
     }
   }
 
@@ -453,9 +675,13 @@ export const loginUser = async (identifier: string, password: string): Promise<{
     // Fetch user details from Firestore
     const docRef = doc(db, "users", firebaseUser.uid);
     let userProfile: User | null = matchedRecord?.user || null;
+    let profileFetchSucceeded = false;
+    let profileDocExists = false;
     
     const fetchProfile = async () => {
       const docSnap = await getDoc(docRef);
+      profileFetchSucceeded = true;
+      profileDocExists = docSnap.exists();
       return docSnap.exists() ? docSnap.data() as User : null;
     };
 
@@ -469,12 +695,23 @@ export const loginUser = async (identifier: string, password: string): Promise<{
       console.warn("Fetch profile failed or timed out:", e?.message);
     }
 
-    if (userProfile?.isBlocked && email !== ADMIN_EMAIL) {
+    const isMasterAdmin = email === ADMIN_EMAIL;
+
+    // Prevent deleted school accounts from logging back in via leftover Firebase Auth credentials
+    if (!isMasterAdmin && profileFetchSucceeded && !profileDocExists && !matchedRecord?.user) {
+      await signOut(auth);
+      return {
+        success: false,
+        message: "This school account has been removed due to inactivity or deleted by Admin. Please register a new account."
+      };
+    }
+
+    if (userProfile?.isBlocked && !isMasterAdmin) {
       await signOut(auth);
       return { success: false, message: "Your account has been blocked. Contact Admin." };
     }
 
-    const isMasterAdmin = email === ADMIN_EMAIL;
+    const nowTs = Date.now();
     const finalUser: User = isMasterAdmin
       ? {
           ...(userProfile || {}),
@@ -483,23 +720,42 @@ export const loginUser = async (identifier: string, password: string): Promise<{
           email: 'admin',
           mobile: userProfile?.mobile || '03000000000',
           passwordHash: 'firebase',
-          createdAt: userProfile?.createdAt || Date.now()
+          createdAt: userProfile?.createdAt || nowTs
         }
-      : (userProfile || { 
-          id: firebaseUser.uid, 
-          name: firebaseUser.displayName || 'User', 
-          email: firebaseUser.email || authEmail, 
-          mobile: '', 
-          passwordHash: pwd, 
-          createdAt: Date.now() 
-        });
+      : (userProfile
+          ? { ...userProfile, lastActiveAt: nowTs }
+          : { 
+              id: firebaseUser.uid, 
+              name: firebaseUser.displayName || 'User', 
+              email: firebaseUser.email || authEmail, 
+              mobile: '', 
+              passwordHash: pwd, 
+              createdAt: nowTs,
+              lastActiveAt: nowTs
+            });
 
-    // Keep Firestore passwordHash in sync with working Firebase Auth password
-    if (!isMasterAdmin && finalUser.id && finalUser.passwordHash !== pwd) {
-      finalUser.passwordHash = pwd;
-      try {
-        await setDoc(doc(db, "users", finalUser.id), { passwordHash: pwd }, { merge: true });
-      } catch (_) {}
+    // Check if school account is inactive for 3+ months
+    if (!isMasterAdmin && finalUser.id) {
+      const isInactive = await isUserInactive3Months(finalUser);
+      if (isInactive) {
+        await deleteUserPermanently(finalUser.id);
+        try { await signOut(auth); } catch (_) {}
+        localStorage.removeItem(LOCAL_STORAGE_SESSION_KEY);
+        return {
+          success: false,
+          message: "Aap ka school account pichlay 3 mahino (90 days) se ghair-fa'al (inactive) rehne ki wajah se system se auto-delete kar diya gaya hai. Is account ke tamam saved papers bhi delete kar diye gaye hain. Barah-e-karam naya account register karein."
+        };
+      }
+    }
+
+    // Keep Firestore passwordHash & lastActiveAt synced
+    if (!isMasterAdmin && finalUser.id) {
+      const patch: Partial<User> = { lastActiveAt: nowTs };
+      if (finalUser.passwordHash !== pwd) {
+        finalUser.passwordHash = pwd;
+        patch.passwordHash = pwd;
+      }
+      setDoc(doc(db, "users", finalUser.id), patch, { merge: true }).catch(() => {});
     }
 
     // Save session locally
@@ -518,8 +774,22 @@ export const loginUser = async (identifier: string, password: string): Promise<{
         }
         const savedHash = String(dbUser.passwordHash || '');
         if (savedHash && (savedHash === pwd || savedHash === rawPwd || savedHash.trim() === pwd)) {
-          localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(dbUser));
-          return { success: true, user: dbUser, message: "Login successful" };
+          // Check if school account is inactive for 3+ months
+          const isInactive = await isUserInactive3Months(dbUser);
+          if (isInactive) {
+            await deleteUserPermanently(dbUser.id);
+            try { await signOut(auth); } catch (_) {}
+            localStorage.removeItem(LOCAL_STORAGE_SESSION_KEY);
+            return {
+              success: false,
+              message: "Aap ka school account pichlay 3 mahino (90 days) se ghair-fa'al (inactive) rehne ki wajah se system se auto-delete kar diya gaya hai. Is account ke tamam saved papers bhi delete kar diye gaye hain. Barah-e-karam naya account register karein."
+            };
+          }
+
+          const updatedDbUser: User = { ...dbUser, lastActiveAt: Date.now() };
+          localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(updatedDbUser));
+          touchUserActivity(updatedDbUser.id, true).catch(() => {});
+          return { success: true, user: updatedDbUser, message: "Login successful" };
         }
         // User account exists, so the password was wrong
         return {
@@ -1107,6 +1377,13 @@ export const subscribeToAuth = (callback: (user: User | null) => void) => {
             callback(null);
             return;
           }
+
+          if (!isMasterAdmin && (await isUserInactive3Months(u))) {
+            await deleteUserPermanently(u.id);
+            await logoutUser();
+            callback(null);
+            return;
+          }
           
           const storedLocal = localStorage.getItem(LOCAL_STORAGE_SESSION_KEY);
           if (storedLocal) {
@@ -1121,11 +1398,20 @@ export const subscribeToAuth = (callback: (user: User | null) => void) => {
           if (isMasterAdmin) {
             u.name = 'Master Admin';
             u.email = 'admin';
+          } else {
+            touchUserActivity(u.id, false).catch(() => {});
           }
 
           localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(u));
           callback(u);
         } else {
+           // If server confirmed user profile was deleted, sign out non-admin user
+           if (!isMasterAdmin && docSnap && !docSnap.metadata?.fromCache && navigator.onLine !== false) {
+             await logoutUser();
+             callback(null);
+             return;
+           }
+
            const storedLocal = localStorage.getItem(LOCAL_STORAGE_SESSION_KEY);
            if (storedLocal) {
              const u = JSON.parse(storedLocal);

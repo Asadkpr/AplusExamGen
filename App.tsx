@@ -8,6 +8,7 @@ import { resetAnnouncementCache } from './services/announcementService';
 import { resetChapterCache } from './services/chapterService';
 import { resetSubjectCache } from './services/subjectService';
 import { resetQuestionCache } from './services/questionService';
+import { resetQuestionTypeCache } from './services/questionTypeService';
 import { syncService } from './services/syncService';
 import { useBackHandler, pushBackGuard } from './services/backNavigationService';
 import { Login } from './components/Login';
@@ -22,10 +23,13 @@ import { HelpSupport } from './components/HelpSupport';
 import { AboutUs } from './components/AboutUs';
 import { ManageContent } from './components/ManageContent';
 import { TeachersDirectory } from './components/TeachersDirectory';
+import { SubscriptionManagement } from './components/SubscriptionManagement';
+import { SubscriptionLockModal } from './components/SubscriptionLockModal';
 import { NewsAnnouncements } from './components/NewsAnnouncements';
 import { WhatsAppButton } from './components/WhatsAppButton';
 import { ThemeProvider } from './context/ThemeContext';
 import { LOCAL_STORAGE_SESSION_KEY } from './constants';
+import { evaluateUserAccess, UserAccessEvaluation } from './services/subscriptionService';
 
 const App: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
@@ -54,6 +58,8 @@ const App: React.FC = () => {
   
   const [selectedPatternForGeneration, setSelectedPatternForGeneration] = useState<PaperPattern | undefined>(undefined);
   const [selectedPaperToOpen, setSelectedPaperToOpen] = useState<SavedPaper | undefined>(undefined);
+  const [lockModalEval, setLockModalEval] = useState<UserAccessEvaluation | null>(null);
+  const [isRefreshingAccess, setIsRefreshingAccess] = useState(false);
   const [hasSeenDemoAlert, setHasSeenDemoAlert] = useState<boolean>(() => {
     return sessionStorage.getItem('aplus_demo_seen') === 'true';
   });
@@ -117,6 +123,21 @@ const App: React.FC = () => {
     }
   }, [currentUser?.instituteProfile?.logoUrl]);
 
+  // Keep non-admin user's subscription & usage synced whenever returning to Dashboard
+  useEffect(() => {
+    if (currentView !== 'DASHBOARD' || !currentUser || isAdminUser(currentUser)) return;
+    let active = true;
+    refreshUserProfile(currentUser.id)
+      .then((fresh) => {
+        if (!active || !fresh) return;
+        const merged: User = { ...currentUser, ...fresh, id: currentUser.id };
+        setCurrentUser(merged);
+        localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(merged));
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [currentView, currentUser?.id]);
+
   const invalidateAppCaches = (userId?: string, isAdmin?: boolean) => {
     resetUserCache();
     resetPaperCache();
@@ -125,6 +146,7 @@ const App: React.FC = () => {
     resetChapterCache();
     resetSubjectCache();
     resetQuestionCache();
+    resetQuestionTypeCache();
     syncService.clearCache();
     if (userId) {
       syncService.refreshServerCounts(userId, isAdmin);
@@ -175,11 +197,60 @@ const App: React.FC = () => {
     return u.email === 'admin' || u.email === 'admin@aplusexamgen.com' || u.id === 'local-admin';
   };
 
-  const handleDashboardNavigate = (view: ViewState) => {
-    const adminOnlyViews: ViewState[] = ['UPLOAD_PAPER', 'MANAGE_CONTENT', 'PAPER_PATTERNS', 'TEACHERS_DIRECTORY'];
+  const handleUserUpdated = (updated: User) => {
+    setCurrentUser(updated);
+    localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(updated));
+  };
+
+  const refreshLiveUserAccess = async (): Promise<{ user: User; evaluation: UserAccessEvaluation } | null> => {
+    if (!currentUser) return null;
+    if (isAdminUser(currentUser)) {
+      return { user: currentUser, evaluation: evaluateUserAccess(currentUser) };
+    }
+    try {
+      const fresh = await refreshUserProfile(currentUser.id);
+      const merged: User = fresh ? { ...currentUser, ...fresh, id: currentUser.id } : currentUser;
+      if (fresh) {
+        handleUserUpdated(merged);
+      }
+      return { user: merged, evaluation: evaluateUserAccess(merged) };
+    } catch (_) {
+      return { user: currentUser, evaluation: evaluateUserAccess(currentUser) };
+    }
+  };
+
+  const handleRefreshModalAccess = async () => {
+    setIsRefreshingAccess(true);
+    try {
+      const res = await refreshLiveUserAccess();
+      if (res && res.evaluation.canGeneratePaper) {
+        setLockModalEval(null);
+      } else if (res) {
+        setLockModalEval(res.evaluation);
+      }
+    } finally {
+      setIsRefreshingAccess(false);
+    }
+  };
+
+  const handleDashboardNavigate = async (view: ViewState) => {
+    const adminOnlyViews: ViewState[] = [
+      'UPLOAD_PAPER',
+      'MANAGE_CONTENT',
+      'PAPER_PATTERNS',
+      'TEACHERS_DIRECTORY',
+      'SUBSCRIPTION_MANAGEMENT',
+    ];
     if (adminOnlyViews.includes(view) && !isAdminUser(currentUser)) {
       setCurrentView('DASHBOARD');
       return;
+    }
+    if (view === 'GENERATE_PAPER' && currentUser && !isAdminUser(currentUser)) {
+      const res = await refreshLiveUserAccess();
+      if (res && !res.evaluation.canGeneratePaper) {
+        setLockModalEval(res.evaluation);
+        return;
+      }
     }
     if (view === 'PROFILE_SETTINGS') {
       setCurrentView('INSTITUTE_SETUP');
@@ -190,13 +261,32 @@ const App: React.FC = () => {
     }
   };
 
-  const handleUsePattern = (pattern: PaperPattern) => {
+  const handleUsePattern = async (pattern: PaperPattern) => {
+    if (currentUser && !isAdminUser(currentUser)) {
+      const res = await refreshLiveUserAccess();
+      if (res && !res.evaluation.canGeneratePaper) {
+        setLockModalEval(res.evaluation);
+        return;
+      }
+    }
     setSelectedPatternForGeneration(pattern);
     setSelectedPaperToOpen(undefined);
     setCurrentView('GENERATE_PAPER');
   };
 
-  const handleOpenPaper = (paper: SavedPaper) => {
+  const handleOpenPaper = async (paper: SavedPaper) => {
+    if (currentUser && !isAdminUser(currentUser)) {
+      const res = await refreshLiveUserAccess();
+      if (
+        res &&
+        (res.evaluation.state === 'trial_expired' ||
+          res.evaluation.state === 'paid_expired' ||
+          res.evaluation.state === 'revoked')
+      ) {
+        setLockModalEval(res.evaluation);
+        return;
+      }
+    }
     setSelectedPaperToOpen(paper);
     setSelectedPatternForGeneration(undefined);
     setCurrentView('GENERATE_PAPER');
@@ -260,6 +350,7 @@ const App: React.FC = () => {
             onNavigate={handleDashboardNavigate}
             showDemoAlert={!hasSeenDemoAlert}
             onCloseDemoAlert={handleDismissDemoAlert}
+            onRefreshUser={async () => { await refreshLiveUserAccess(); }}
           />
         )}
         {currentView === 'GENERATE_PAPER' && currentUser && (
@@ -268,6 +359,7 @@ const App: React.FC = () => {
             onBack={() => setCurrentView(selectedPaperToOpen ? 'SAVED_PAPERS' : 'DASHBOARD')}
             initialPattern={selectedPatternForGeneration}
             initialPaper={selectedPaperToOpen}
+            onUserUpdated={handleUserUpdated}
           />
         )}
         {currentView === 'UPLOAD_PAPER' && currentUser && isAdminUser(currentUser) && (
@@ -298,6 +390,12 @@ const App: React.FC = () => {
         )}
         {currentView === 'TEACHERS_DIRECTORY' && currentUser && isAdminUser(currentUser) && (
           <TeachersDirectory 
+            user={currentUser}
+            onBack={() => setCurrentView('DASHBOARD')}
+          />
+        )}
+        {currentView === 'SUBSCRIPTION_MANAGEMENT' && currentUser && isAdminUser(currentUser) && (
+          <SubscriptionManagement 
             user={currentUser}
             onBack={() => setCurrentView('DASHBOARD')}
           />
@@ -339,6 +437,18 @@ const App: React.FC = () => {
           </div>
           <p>Developed by Muhammad Asad Akmal, CEO and Developer of primeTech.AI.</p>
         </div>
+
+        {/* Global Subscription Lock Modal */}
+        {currentUser && lockModalEval && (
+          <SubscriptionLockModal
+            isOpen={true}
+            user={currentUser}
+            evaluation={lockModalEval}
+            onClose={() => setLockModalEval(null)}
+            onRefreshAccess={handleRefreshModalAccess}
+            isRefreshing={isRefreshingAccess}
+          />
+        )}
 
         {/* Global Floating WhatsApp Support Button */}
         <WhatsAppButton />

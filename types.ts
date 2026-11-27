@@ -15,6 +15,29 @@ export interface InstituteProfile {
   watermarkOpacity?: number; // 0 to 100 percentage
 }
 
+export type SubscriptionPlanStatus = 'trial' | 'paid' | 'revoked';
+
+export interface UserSubscription {
+  status: SubscriptionPlanStatus;
+  planName?: string;
+  startedAt: number;
+  expiresAt: number | null; // null = no expiry date (unlimited duration)
+  dailyPaperLimit: number;  // 0 = unlimited; default 5 for 3-day demo
+  monthlyPaperLimit: number; // 0 = unlimited
+  updatedAt?: number;
+  updatedBy?: string;
+  adminNote?: string;
+}
+
+export interface PaperUsageStats {
+  dailyDate: string;      // YYYY-MM-DD
+  dailyCount: number;
+  monthlyKey: string;     // YYYY-MM
+  monthlyCount: number;
+  totalGenerated?: number;
+  lastGeneratedAt?: number;
+}
+
 export interface User {
   id: string;
   name: string;
@@ -23,8 +46,11 @@ export interface User {
   whatsapp?: string;
   passwordHash: string; // In a real app, never store plain passwords. Simulating hash storage.
   createdAt: number;
+  lastActiveAt?: number; // Timestamp of latest login, session activity, or paper generation
   instituteProfile?: InstituteProfile;
   isBlocked?: boolean; // New: Account status
+  subscription?: UserSubscription;
+  paperUsage?: PaperUsageStats;
 }
 
 export interface Announcement {
@@ -160,4 +186,5 @@ export type ViewState =
   | 'MANAGE_CONTENT'
   | 'ABOUT_US'
   | 'TEACHERS_DIRECTORY'
+  | 'SUBSCRIPTION_MANAGEMENT'
   | 'NEWS_ANNOUNCEMENTS';

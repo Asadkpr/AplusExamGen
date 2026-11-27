@@ -4,6 +4,7 @@ import { CLASSES, CARD_COLORS } from '../constants';
 import { getSubjects } from '../services/subjectService';
 import { getChapters, getChapterCountsByClass, getVisibilitySettings, toggleVisibility, VisibilityState, deleteChapterPermanently } from '../services/chapterService';
 import { getQuestionsForChapters, updateChapterQuestion, deleteChapterQuestion, getAllClassUploadedContent, deleteSubtopicPermanently } from '../services/questionService';
+import { getAllKnownQuestionTypes, registerQuestionTypes, deduplicateTypes, DEFAULT_PREDEFINED_TYPES } from '../services/questionTypeService';
 import { useBackHandler, pushBackGuard } from '../services/backNavigationService';
 import { Button } from './Button';
 import { Input } from './Input'; 
@@ -60,9 +61,19 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
   const [editingQuestion, setEditingQuestion] = useState<Question | null>(null);
   const [editForm, setEditForm] = useState<Partial<Question>>({});
   const [isSaving, setIsSaving] = useState(false);
+  const [availableTypes, setAvailableTypes] = useState<string[]>(DEFAULT_PREDEFINED_TYPES);
+  const [isCustomEditType, setIsCustomEditType] = useState(false);
 
   const isAdmin = user.email === 'admin' || user.email === 'admin@aplusexamgen.com' || user.id === 'local-admin';
   const isUrduPaper = isUrduStyleSubject(selectedSubject);
+
+  const hasOptionsBlock = (type?: string, options?: string[], optionsUrdu?: string[]) => {
+    const upper = (type || '').toUpperCase().trim();
+    if (['MCQ', 'VERB', 'SPELLING', 'MEANING', 'GRAMMAR'].includes(upper)) return true;
+    if (Array.isArray(options) && options.some(o => Boolean(o && o.trim()))) return true;
+    if (Array.isArray(optionsUrdu) && optionsUrdu.some(o => Boolean(o && o.trim()))) return true;
+    return false;
+  };
 
   // Trigger MathJax rendering when questions or tabs change
   useEffect(() => {
@@ -129,6 +140,19 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
         setAllQuestions(questions);
         setFilteredQuestions(questions);
         setVisibleCount(20);
+
+        // Load DB-stored types + any types present in loaded chapters/questions, and quietly backfill DB
+        const loadedTypes = deduplicateTypes([
+          ...questions.map(q => q.type).filter(Boolean),
+          ...chaptersList.flatMap(ch => ch.availableQuestionTypes || [])
+        ]);
+        try {
+          const allTypes = await getAllKnownQuestionTypes(subject, false, loadedTypes);
+          setAvailableTypes(allTypes);
+          if (loadedTypes.length > 0) {
+            registerQuestionTypes(subject, loadedTypes).catch(() => {});
+          }
+        } catch (_) {}
     } catch (e) {
         alert("Failed to load questions.");
     } finally {
@@ -168,6 +192,10 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
   const handleEditClick = (q: Question) => {
     setEditingQuestion(q);
     setEditForm({ ...q });
+    setIsCustomEditType(false);
+    if (q.type) {
+      setAvailableTypes(prev => deduplicateTypes([...prev, q.type]));
+    }
   };
 
   const handleDeleteClick = async (q: Question) => {
@@ -257,11 +285,12 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
     }
     setIsSaving(true);
     
+    const cleanedType = String(editForm.type || 'MCQ').trim() || 'MCQ';
     const updatedQuestion: Question = {
         ...editingQuestion,
         text: editForm.text || '',
         textUrdu: editForm.textUrdu,
-        type: (editForm.type as QuestionType) || 'MCQ',
+        type: cleanedType as QuestionType,
         marks: editForm.marks || 1,
         subtopic: editForm.subtopic,
         options: editForm.options,
@@ -276,7 +305,12 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
 
     if (success) {
         setAllQuestions(prev => prev.map(q => q.id === editingQuestion.id ? updatedQuestion : q));
+        setAvailableTypes(prev => deduplicateTypes([...prev, cleanedType]));
+        if (selectedSubject) {
+          registerQuestionTypes(selectedSubject, [cleanedType]).catch(() => {});
+        }
         setEditingQuestion(null);
+        setIsCustomEditType(false);
     } else {
         alert("Failed to save.");
     }
@@ -479,7 +513,7 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
                                             <p className="text-theme-text-main font-medium text-[12px] leading-relaxed whitespace-pre-wrap">{renderFormattedText(q.text)}</p>
                                             {q.textUrdu && <p className="text-[13px] text-right text-[#0F172A] mt-3 font-urdu leading-loose whitespace-pre-wrap" dir="rtl">{renderFormattedText(q.textUrdu)}</p>}
 
-                                            {q.type === 'MCQ' && (
+                                            {hasOptionsBlock(q.type, q.options, q.optionsUrdu) && (
                                               <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
                                                  {q.options && (
                                                    <div className="space-y-1.5">
@@ -632,9 +666,47 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
                             <div className="grid grid-cols-2 gap-4">
                                 <div className="space-y-1">
                                     <label className="text-xs text-gold-500 font-bold">Type</label>
-                                    <select value={editForm.type} onChange={(e) => setEditForm({...editForm, type: e.target.value as QuestionType})} className="w-full bg-gray-900 border border-gray-700 rounded p-2 text-theme-text-main text-sm focus:border-gold-500 outline-none">
-                                        {['MCQ', 'SHORT', 'LONG', 'NUMERICAL', 'ESSAY', 'TRANSLATION'].map(t => <option key={t} value={t}>{t}</option>)}
-                                    </select>
+                                    {isCustomEditType ? (
+                                      <div className="flex gap-2">
+                                        <input
+                                          type="text"
+                                          value={editForm.type || ''}
+                                          onChange={(e) => setEditForm({...editForm, type: e.target.value as QuestionType})}
+                                          placeholder="Enter new type..."
+                                          className="w-full bg-gray-900 border border-gold-500 rounded p-2 text-theme-text-main text-sm focus:border-gold-500 outline-none"
+                                          autoFocus
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() => setIsCustomEditType(false)}
+                                          className="px-2.5 bg-gray-700 hover:bg-gray-600 text-xs text-white rounded font-bold shrink-0"
+                                          title="Back to dropdown"
+                                        >
+                                          List
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <select
+                                        value={
+                                          availableTypes.find(t => t.toLowerCase() === (editForm.type || '').toLowerCase()) ||
+                                          editForm.type ||
+                                          'MCQ'
+                                        }
+                                        onChange={(e) => {
+                                          if (e.target.value === '__OTHER__') {
+                                            setIsCustomEditType(true);
+                                          } else {
+                                            setEditForm({...editForm, type: e.target.value as QuestionType});
+                                          }
+                                        }}
+                                        className="w-full bg-gray-900 border border-gray-700 rounded p-2 text-theme-text-main text-sm focus:border-gold-500 outline-none"
+                                      >
+                                        {deduplicateTypes([...availableTypes, ...(editForm.type ? [editForm.type] : [])]).map(t => (
+                                          <option key={t} value={t}>{t}</option>
+                                        ))}
+                                        <option value="__OTHER__">+ Other (Add New Type...)</option>
+                                      </select>
+                                    )}
                                 </div>
                                 <Input label="Subtopic" value={editForm.subtopic || ''} onChange={e => setEditForm({...editForm, subtopic: e.target.value})} className={isUrduStyleSubject(selectedSubject) ? 'font-urdu' : ''} />
                             </div>
@@ -650,7 +722,7 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
                                 </div>
                             </div>
 
-                            {editForm.type === 'MCQ' && (
+                            {hasOptionsBlock(editForm.type, editForm.options, editForm.optionsUrdu) && (
                                 <div className="bg-gray-900/50 p-4 rounded border border-gray-700">
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                                         <div>

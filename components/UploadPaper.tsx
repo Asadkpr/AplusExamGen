@@ -5,6 +5,7 @@ import { CLASSES, SUBJECTS_BY_CLASS, CARD_COLORS } from '../constants';
 import { getSubjects, addSubject, deleteSubject, renameSubject } from '../services/subjectService';
 import { getChapters, addChapter, deleteChapter, renameChapter } from '../services/chapterService';
 import { saveUploadedChapterContent } from '../services/questionService';
+import { getQuestionTypesForSubject, canonicalizeTypeForDisplay } from '../services/questionTypeService';
 import { useBackHandler, pushBackGuard } from '../services/backNavigationService';
 import { GoogleGenAI } from "@google/genai";
 import * as XLSX from 'xlsx';
@@ -92,6 +93,8 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
   const [isConvertingMath, setIsConvertingMath] = useState(false);
   const [latexValidationErrors, setLatexValidationErrors] = useState<LatexValidationError[]>([]);
   const [invalidQuestionIds, setInvalidQuestionIds] = useState<Set<string>>(new Set());
+  const [detectedNewTypes, setDetectedNewTypes] = useState<string[]>([]);
+  const [savedNewTypes, setSavedNewTypes] = useState<string[]>([]);
 
   const isAdmin = user.email === 'admin' || user.email === 'admin@aplusexamgen.com' || user.id === 'local-admin';
   const isUrduPaper = isUrduStyleSubject(selectedSubject);
@@ -163,6 +166,8 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
     setIsConvertingMath(false);
     setLatexValidationErrors([]);
     setInvalidQuestionIds(new Set());
+    setDetectedNewTypes([]);
+    setSavedNewTypes([]);
   };
 
   const [newSubjectName, setNewSubjectName] = useState('');
@@ -553,11 +558,22 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
              else if (lowerTypeStr.includes('voice')) normalizedType = 'Voice';
              else normalizedType = typeStr || 'MCQ';
           } else {
-             const lowerTypeStr = typeStr.toLowerCase();
-             if (lowerTypeStr.includes('short') || lowerTypeStr.includes('مختصر')) normalizedType = 'SHORT';
-             else if (lowerTypeStr.includes('long') || lowerTypeStr.includes('تفصیلی')) normalizedType = 'LONG';
-             else if (lowerTypeStr.includes('mcq') || lowerTypeStr.includes('معروضی')) normalizedType = 'MCQ';
-             else if (lowerTypeStr.includes('num') || lowerTypeStr.includes('حسابی')) normalizedType = 'NUMERICAL';
+             const lowerTypeStr = typeStr.toLowerCase().trim();
+             if (
+               ['short', 'sq', 'sqs', 'short q', 'short qs', 'short question', 'short questions', 'short answer', 'short answers', 'مختصر', 'مختصر سوال', 'مختصر سوالات', 'مختصر جوابات'].includes(lowerTypeStr) ||
+               /^short\s+(q|qs|question|questions|answer|answers)\b/i.test(lowerTypeStr)
+             ) normalizedType = 'SHORT';
+             else if (
+               ['long', 'lq', 'lqs', 'long q', 'long qs', 'long question', 'long questions', 'long answer', 'long answers', 'detailed', 'detailed question', 'detailed questions', 'تفصیلی', 'تفصیلی سوال', 'تفصیلی سوالات'].includes(lowerTypeStr) ||
+               /^(long|detailed)\s+(q|qs|question|questions|answer|answers)\b/i.test(lowerTypeStr)
+             ) normalizedType = 'LONG';
+             else if (
+               ['mcq', 'mcqs', 'objective', 'multiple choice', 'multiple choice questions', 'معروضی', 'معروضی سوالات', 'کثیر الانتخابی'].includes(lowerTypeStr) ||
+               /^mcqs?\b/i.test(lowerTypeStr)
+             ) normalizedType = 'MCQ';
+             else if (
+               ['num', 'numerical', 'numericals', 'numerical problem', 'numerical problems', 'حسابی', 'حسابی سوالات'].includes(lowerTypeStr)
+             ) normalizedType = 'NUMERICAL';
              else normalizedType = typeStr || 'MCQ';
           }
           
@@ -566,8 +582,6 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
           if (isEnglish && type === 'Paraphrase') {
              textEng = textEng.replace(/\//g, '\n');
           }
-          
-          const isObjective = type === 'MCQ' || ['Verb', 'Spelling', 'Meaning', 'Grammar'].includes(type);
           
           const optionsEng = [cleanCols[4], cleanCols[5], cleanCols[6], cleanCols[7]]
             .filter(o => o !== undefined && o !== '')
@@ -583,6 +597,12 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
             correctAnswerIndex = 12;
             marksIndex = 13;
           }
+          const isObjective =
+            type === 'MCQ' ||
+            ['Verb', 'Spelling', 'Meaning', 'Grammar'].includes(type) ||
+            optionsEng.length > 0 ||
+            Boolean(optionsUrdu && optionsUrdu.length > 0);
+
           let rawCorrect = cleanCols.length > correctAnswerIndex && cleanCols[correctAnswerIndex] ? cleanCols[correctAnswerIndex].trim() : '';
           if (['a', 'b', 'c', 'd'].includes(rawCorrect.toLowerCase())) {
             rawCorrect = rawCorrect.toUpperCase();
@@ -598,8 +618,8 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
             type, 
             text: textEng, 
             textUrdu, 
-            options: isObjective ? optionsEng : undefined, 
-            optionsUrdu: isObjective ? optionsUrdu : undefined, 
+            options: isObjective && optionsEng.length > 0 ? optionsEng : undefined, 
+            optionsUrdu: isObjective && optionsUrdu && optionsUrdu.length > 0 ? optionsUrdu : undefined, 
             correctAnswer, 
             marks 
           };
@@ -619,6 +639,26 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
       setParsedSubtopics(Array.from(subtopicsSet).map(name => ({ id: name, name: name })));
       setLatexValidationErrors(collectedLatexErrors);
       setInvalidQuestionIds(badIds);
+
+      // Identify any brand-new question types that will be auto-saved to the database on upload
+      try {
+        const existingTypes = await getQuestionTypesForSubject(selectedSubject, false);
+        const existingLower = new Set(existingTypes.map(t => t.toLowerCase()));
+        const seenNew = new Set<string>();
+        const freshTypes: string[] = [];
+        for (const q of questions) {
+          const displayType = canonicalizeTypeForDisplay(q.type, isEnglish);
+          if (!displayType) continue;
+          const low = displayType.toLowerCase();
+          if (!existingLower.has(low) && !seenNew.has(low)) {
+            seenNew.add(low);
+            freshTypes.push(displayType);
+          }
+        }
+        setDetectedNewTypes(freshTypes);
+      } catch (_) {
+        setDetectedNewTypes([]);
+      }
     }
   };
 
@@ -722,6 +762,7 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
         const success = await saveUploadedChapterContent(selectedChapter.id, selectedSubject, selectedClass, finalQuestions, parsedSubtopics);
         if (success) { 
           setParsedCount(finalQuestions.length); 
+          setSavedNewTypes(detectedNewTypes);
           setUploadSuccess(true); 
           await loadChapters(selectedSubject, selectedClass); 
         } else {
@@ -981,6 +1022,20 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
                         <CheckCircle className="text-emerald-600 mx-auto mb-4" size={56} />
                         <h3 className="text-2xl font-bold text-emerald-700">Upload Successful!</h3>
                         <p className="text-[#0F172A] mt-2 font-bold">{parsedCount} Questions saved to database.</p>
+                        {savedNewTypes.length > 0 && (
+                          <div className="mt-4 inline-flex flex-col items-center gap-1.5 bg-white border border-emerald-200 rounded-xl px-4 py-3 shadow-sm">
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                              New Question Type{savedNewTypes.length === 1 ? '' : 's'} Auto-Saved to Database
+                            </span>
+                            <div className="flex flex-wrap justify-center gap-1.5">
+                              {savedNewTypes.map(t => (
+                                <span key={t} className="text-xs font-bold px-2.5 py-0.5 rounded bg-[#FBF6EE] text-[#94703C] border border-[#E6D5B8]">
+                                  {t}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                         <div className="mt-8 flex gap-4 justify-center">
                           <Button onClick={resetUploadState} className="!w-auto px-8">Upload More</Button>
                           <Button onClick={() => setStep(3)} variant="secondary" className="!w-auto px-8">Back to Chapters</Button>
@@ -1047,6 +1102,22 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
                                </div>
                                <button onClick={resetUploadState} className="p-2 text-red-500 hover:bg-red-50 rounded-lg transition-colors"><X size={20} /></button>
                              </div>
+
+                             {detectedNewTypes.length > 0 && (
+                               <div className="bg-[#FBF6EE] border border-[#C29B61]/60 rounded-xl p-3.5 flex flex-wrap items-center gap-2 text-xs text-[#0F172A]">
+                                 <Info size={16} className="text-[#B0894F] shrink-0" />
+                                 <span className="font-bold text-[#94703C]">
+                                   New Type{detectedNewTypes.length === 1 ? '' : 's'} Detected (will auto-save to DB):
+                                 </span>
+                                 <div className="flex flex-wrap gap-1.5">
+                                   {detectedNewTypes.map(t => (
+                                     <span key={t} className="px-2 py-0.5 rounded bg-white border border-[#E6D5B8] font-bold text-[#0F172A]">
+                                       {t}
+                                     </span>
+                                   ))}
+                                 </div>
+                               </div>
+                             )}
 
                              {/* LaTeX Validation Error Panel */}
                              {latexValidationErrors.length > 0 && (

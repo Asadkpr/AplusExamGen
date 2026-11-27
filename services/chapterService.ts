@@ -597,3 +597,106 @@ export const deleteChapterPermanently = async (id: string): Promise<boolean> => 
     return true;
   }
 };
+
+/**
+ * Merges newly uploaded or edited question types into a chapter's `availableQuestionTypes`
+ * in LocalStorage, `chapters/{chapterId}`, and `visibility_settings/custom_chapters`.
+ */
+export const updateChapterAvailableQuestionTypes = async (
+  chapterId: string,
+  incomingTypes: string[]
+): Promise<void> => {
+  const cleanIncoming = Array.from(
+    new Set(incomingTypes.map(t => String(t || '').trim()).filter(Boolean))
+  );
+  if (!chapterId || cleanIncoming.length === 0) return;
+
+  const mergeUnique = (existing: string[] = [], additions: string[]): string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of [...existing, ...additions]) {
+      const clean = String(item || '').trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(clean);
+      }
+    }
+    return out;
+  };
+
+  // Clear memory chapter cache so fresh availableQuestionTypes are reflected
+  cachedChapters = {};
+  lastChaptersFetchTime = {};
+
+  // 1. Update LocalStorage custom chapters cache if chapter exists there
+  try {
+    const stored = localStorage.getItem(LOCAL_CHAPTERS_KEY);
+    if (stored) {
+      const list: CustomChapterRecord[] = JSON.parse(stored);
+      let modified = false;
+      const updated = list.map(c => {
+        if (c.id === chapterId) {
+          const merged = mergeUnique(c.availableQuestionTypes || ['MCQ', 'SHORT', 'LONG'], cleanIncoming);
+          if (merged.length !== (c.availableQuestionTypes || []).length) {
+            modified = true;
+            return { ...c, availableQuestionTypes: merged };
+          }
+        }
+        return c;
+      });
+      if (modified) {
+        localStorage.setItem(LOCAL_CHAPTERS_KEY, JSON.stringify(updated));
+      }
+    }
+  } catch (_) {}
+
+  // 2. Update Firestore `chapters/{chapterId}` if document exists
+  try {
+    const docRef = doc(db, COLLECTION, chapterId);
+    const snap = await withTimeout(getDoc(docRef), 5000);
+    if (snap.exists()) {
+      const data = snap.data();
+      const existing: string[] = Array.isArray(data.availableQuestionTypes)
+        ? data.availableQuestionTypes
+        : ['MCQ', 'SHORT', 'LONG'];
+      const merged = mergeUnique(existing, cleanIncoming);
+      if (merged.length > existing.length) {
+        await withTimeout(updateDoc(docRef, { availableQuestionTypes: merged }), 5000);
+      }
+    }
+  } catch (_) {}
+
+  // 3. Update `visibility_settings/custom_chapters` if chapter is listed there
+  try {
+    const vsRef = doc(db, VISIBILITY_COLLECTION, CUSTOM_CHAPTERS_DOC);
+    const vsSnap = await withTimeout(getDoc(vsRef), 5000);
+    if (vsSnap.exists()) {
+      const data = vsSnap.data();
+      if (Array.isArray(data.chapters)) {
+        let modified = false;
+        const nextList = data.chapters.map((c: any) => {
+          if (c && c.id === chapterId) {
+            const existing: string[] = Array.isArray(c.availableQuestionTypes)
+              ? c.availableQuestionTypes
+              : ['MCQ', 'SHORT', 'LONG'];
+            const merged = mergeUnique(existing, cleanIncoming);
+            if (merged.length > existing.length) {
+              modified = true;
+              return { ...c, availableQuestionTypes: merged };
+            }
+          }
+          return c;
+        });
+        if (modified) {
+          await withTimeout(
+            setDoc(vsRef, { chapters: nextList, updatedAt: Date.now() }, { merge: true }),
+            6000
+          );
+        }
+      }
+    }
+  } catch (_) {}
+};
+

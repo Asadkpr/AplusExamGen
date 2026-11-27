@@ -13,6 +13,7 @@ import {
   limit,
   getCountFromServer,
   onSnapshot,
+  writeBatch,
   Unsubscribe
 } from 'firebase/firestore';
 import { SavedPaper } from '../types';
@@ -200,6 +201,9 @@ export const savePaper = async (
     const expirationDate = new Date();
     expirationDate.setDate(expirationDate.getDate() + 120);
     await setDoc(doc(db, COLLECTION, id), { ...sanitizedPaper, expiresAt: expirationDate });
+    if (paper.userId && paper.userId !== 'admin' && paper.userId !== 'local-admin') {
+      setDoc(doc(db, 'users', paper.userId), { lastActiveAt: Date.now() }, { merge: true }).catch(() => {});
+    }
   };
 
   try {
@@ -556,5 +560,205 @@ export const subscribeToSavedPapers = (
   return () => {
     isCancelled = true;
   };
+};
+
+/**
+ * Returns a map of userId -> latest paper createdAt timestamp for papers created since `sinceMs`.
+ * Used to accurately detect schools active within the last 3 months even for historical accounts
+ * that predate `lastActiveAt` tracking.
+ */
+export const getRecentPaperActivityMap = async (sinceMs: number): Promise<Record<string, number>> => {
+  const activityMap: Record<string, number> = {};
+
+  const recordPaper = (p: any) => {
+    if (!p || !p.userId) return;
+    if (p.userId === 'admin' || p.userId === 'local-admin') return;
+    const ts = Number(p.createdAt || 0);
+    if (ts >= sinceMs && ts > (activityMap[p.userId] || 0)) {
+      activityMap[p.userId] = ts;
+    }
+  };
+
+  try {
+    const stored = localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (stored) {
+      const parsed: SavedPaper[] = JSON.parse(stored);
+      if (Array.isArray(parsed)) parsed.forEach(recordPaper);
+    }
+  } catch (_) {}
+
+  const fetchRecent = async () => {
+    const q = query(collection(db, COLLECTION), where('createdAt', '>=', sinceMs));
+    const snap = await getDocs(q);
+    snap.docs.forEach(d => recordPaper(d.data()));
+  };
+
+  try {
+    await withTimeout(fetchRecent(), 12000);
+  } catch (err: any) {
+    if (err?.code === 'permission-denied') {
+      try {
+        await withTimeout(executeAsAdmin(fetchRecent), 12000);
+      } catch (_) {}
+    } else {
+      try {
+        const cacheQ = query(collection(db, COLLECTION), where('createdAt', '>=', sinceMs));
+        const cacheSnap = await getDocsFromCache(cacheQ);
+        cacheSnap.docs.forEach(d => recordPaper(d.data()));
+      } catch (_) {}
+    }
+  }
+
+  return activityMap;
+};
+
+/**
+ * Checks if a specific user has created or saved any paper since `sinceMs`.
+ * Used during login and session checks to verify if a user has recent paper activity.
+ */
+export const hasUserCreatedRecentPaper = async (userId: string, sinceMs: number): Promise<boolean> => {
+  if (!userId || userId === 'admin' || userId === 'local-admin') return true;
+
+  // 1. Check LocalStorage cache
+  try {
+    const stored = localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (stored) {
+      const parsed: SavedPaper[] = JSON.parse(stored);
+      if (Array.isArray(parsed)) {
+        const found = parsed.some(p => p && p.userId === userId && Number(p.createdAt || 0) >= sinceMs);
+        if (found) return true;
+      }
+    }
+  } catch (_) {}
+
+  // 2. Query Firestore with limit(1)
+  const queryRecentDoc = async () => {
+    const q = query(
+      collection(db, COLLECTION),
+      where('userId', '==', userId),
+      where('createdAt', '>=', sinceMs),
+      limit(1)
+    );
+    const snap = await getDocs(q);
+    return !snap.empty;
+  };
+
+  try {
+    return await withTimeout(queryRecentDoc(), 5000);
+  } catch (err: any) {
+    if (err?.code === 'permission-denied') {
+      try {
+        return await withTimeout(executeAsAdmin(queryRecentDoc), 5000);
+      } catch (_) {}
+    } else {
+      try {
+        const cacheQ = query(
+          collection(db, COLLECTION),
+          where('userId', '==', userId),
+          where('createdAt', '>=', sinceMs),
+          limit(1)
+        );
+        const cacheSnap = await getDocsFromCache(cacheQ);
+        if (!cacheSnap.empty) return true;
+      } catch (_) {}
+    }
+  }
+
+  return false;
+};
+
+/**
+ * Permanently deletes all saved papers belonging to the specified user IDs
+ * from both LocalStorage and Cloud Firestore.
+ */
+export const deletePapersByUserIds = async (userIds: string[]): Promise<number> => {
+  const cleanIds = Array.from(
+    new Set(userIds.map(id => String(id || '').trim()).filter(id => id && id !== 'admin' && id !== 'local-admin'))
+  );
+  if (cleanIds.length === 0) return 0;
+
+  const targetSet = new Set(cleanIds);
+  let deletedCount = 0;
+
+  // Clear caches immediately
+  cachedPapers = {};
+  lastFetchTime = {};
+  cachedPaperCount = {};
+  lastPaperCountFetchTime = {};
+
+  // 1. Delete from LocalStorage immediately
+  try {
+    const stored = localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (stored) {
+      const papers: SavedPaper[] = JSON.parse(stored);
+      if (Array.isArray(papers)) {
+        const remaining: SavedPaper[] = [];
+        for (const p of papers) {
+          if (p && p.userId && targetSet.has(p.userId) && !isPaperCreatedByAdmin(p)) {
+            deletedCount += 1;
+          } else {
+            remaining.push(p);
+          }
+        }
+        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(remaining));
+      }
+    }
+  } catch (_) {}
+
+  // 2. Delete all matching cloud paper docs in batches (Firestore `in` supports up to 10 values per query)
+  const deleteCloudBatch = async (): Promise<number> => {
+    const refsToDelete: any[] = [];
+    const seenDocIds = new Set<string>();
+    const startOfToday = getStartOfTodayMs();
+    let cloudDeletedToday = 0;
+
+    for (let i = 0; i < cleanIds.length; i += 10) {
+      const chunk = cleanIds.slice(i, i + 10);
+      const q = query(collection(db, COLLECTION), where('userId', 'in', chunk));
+      const snap = await getDocs(q);
+      snap.docs.forEach(d => {
+        const data = d.data() as SavedPaper;
+        if (!seenDocIds.has(d.id) && !isPaperCreatedByAdmin(data)) {
+          seenDocIds.add(d.id);
+          refsToDelete.push(d.ref);
+          if ((data?.createdAt || 0) >= startOfToday) {
+            cloudDeletedToday += 1;
+          }
+        }
+      });
+    }
+
+    for (let i = 0; i < refsToDelete.length; i += 400) {
+      const batch = writeBatch(db);
+      refsToDelete.slice(i, i + 400).forEach(ref => batch.delete(ref));
+      await batch.commit();
+    }
+
+    if (refsToDelete.length > 0) {
+      for (let k = 0; k < refsToDelete.length; k += 1) {
+        syncService.optimisticPaperDeleted(undefined, k < cloudDeletedToday);
+      }
+    }
+
+    return refsToDelete.length;
+  };
+
+  try {
+    const cloudCount = await withTimeout(deleteCloudBatch(), 20000);
+    deletedCount = Math.max(deletedCount, cloudCount);
+  } catch (error: any) {
+    if (error?.code === 'permission-denied' || error?.message?.toLowerCase().includes('permission')) {
+      try {
+        const cloudCount = await withTimeout(executeAsAdmin(deleteCloudBatch), 20000);
+        deletedCount = Math.max(deletedCount, cloudCount);
+      } catch (adminErr) {
+        console.warn('Admin fallback deletePapersByUserIds failed:', adminErr);
+      }
+    } else {
+      console.warn('deletePapersByUserIds cloud error:', error);
+    }
+  }
+
+  return deletedCount;
 };
 

@@ -15,6 +15,8 @@ import {
   deleteDoc
 } from 'firebase/firestore';
 import { Question, Subtopic, Chapter } from '../types';
+import { registerQuestionTypes } from './questionTypeService';
+import { updateChapterAvailableQuestionTypes } from './chapterService';
 
 const COLLECTION = 'uploaded_content';
 const CONTENT_CACHE_KEY = 'aplus_content_cache_v2'; 
@@ -187,15 +189,30 @@ export const saveUploadedChapterContent = async (
   }
 
   const metaDocId = `${subject.trim()}_${classLevel.trim()}`.replace(/\s+/g, '_').toLowerCase();
+  const uploadedQuestionTypes = Array.from(
+    new Set(mergedQuestions.map(q => String(q.type || '').trim()).filter(Boolean))
+  );
+
+  // Sync any newly discovered question types into Firestore (`visibility_settings/custom_question_types` & chapter metadata)
+  const syncTypesToDatabase = () =>
+    Promise.all([
+      registerQuestionTypes(subject.trim(), uploadedQuestionTypes).catch(e =>
+        console.warn("Failed to auto-register question types:", e)
+      ),
+      updateChapterAvailableQuestionTypes(chapterId, uploadedQuestionTypes).catch(e =>
+        console.warn("Failed to update chapter availableQuestionTypes:", e)
+      )
+    ]);
 
   try {
-    // Run both main document save (30s timeout) and fast subtopics_meta update (15s timeout)
+    // Run main document save (30s timeout), fast subtopics_meta update (15s timeout), and auto-register question types
     await Promise.all([
       withTimeout(setDoc(docRef, data), 30000),
       withTimeout(setDoc(doc(db, 'subtopics_meta', metaDocId), {
         updatedAt: Date.now(),
         map: { [chapterId]: mergedSubtopics }
-      }, { merge: true }), 15000).catch(e => console.warn("Failed to update fast cache", e))
+      }, { merge: true }), 15000).catch(e => console.warn("Failed to update fast cache", e)),
+      syncTypesToDatabase()
     ]);
 
     return true;
@@ -203,10 +220,13 @@ export const saveUploadedChapterContent = async (
     console.warn("Primary cloud save encountered an issue, retrying once:", error?.message || error);
     try {
       await withTimeout(setDoc(docRef, data), 30000);
-      await withTimeout(setDoc(doc(db, 'subtopics_meta', metaDocId), {
-        updatedAt: Date.now(),
-        map: { [chapterId]: mergedSubtopics }
-      }, { merge: true }), 15000).catch(() => {});
+      await Promise.all([
+        withTimeout(setDoc(doc(db, 'subtopics_meta', metaDocId), {
+          updatedAt: Date.now(),
+          map: { [chapterId]: mergedSubtopics }
+        }, { merge: true }), 15000).catch(() => {}),
+        syncTypesToDatabase()
+      ]);
       return true;
     } catch (retryErr: any) {
       console.error("Cloud save failed after retry:", retryErr?.message || retryErr);
@@ -462,6 +482,14 @@ export const updateChapterQuestion = async (chapterId: string, updatedQuestion: 
     }));
 
     await setDoc(docRef, safeData);
+
+    // Ensure edited question type is also registered in central types store & chapter metadata
+    if (updatedQuestion.type && updatedQuestion.type.trim()) {
+      Promise.all([
+        registerQuestionTypes(data.subject || '', [updatedQuestion.type.trim()]).catch(() => {}),
+        updateChapterAvailableQuestionTypes(chapterId, [updatedQuestion.type.trim()]).catch(() => {})
+      ]).catch(() => {});
+    }
 
     // Update Memory Cache
     memoryContentCache[chapterId] = safeData;

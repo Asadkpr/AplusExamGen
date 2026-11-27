@@ -7,7 +7,14 @@ import { getCachedPatternCountSync, resetPatternCache, getPatterns } from '../se
 import { resetChapterCache } from '../services/chapterService';
 import { resetSubjectCache } from '../services/subjectService';
 import { resetQuestionCache } from '../services/questionService';
+import { resetQuestionTypeCache } from '../services/questionTypeService';
 import { syncService, DashboardStats, getStartOfTodayMs } from '../services/syncService';
+import {
+  evaluateUserAccess,
+  buildUpgradeWhatsAppUrl,
+  formatDisplayDate,
+  ADMIN_WHATSAPP_DISPLAY,
+} from '../services/subscriptionService';
 import {
   FilePlus2,
   FolderOpen,
@@ -29,7 +36,12 @@ import {
   ExternalLink,
   Sparkles,
   RefreshCw,
-  LayoutGrid
+  LayoutGrid,
+  Crown,
+  Lock,
+  Clock,
+  CheckCircle2,
+  MessageCircle
 } from 'lucide-react';
 
 interface DashboardProps {
@@ -38,6 +50,7 @@ interface DashboardProps {
   onNavigate: (view: ViewState) => void;
   showDemoAlert?: boolean;
   onCloseDemoAlert?: () => void;
+  onRefreshUser?: () => Promise<void>;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
@@ -45,9 +58,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onLogout,
   onNavigate,
   showDemoAlert = false,
-  onCloseDemoAlert
+  onCloseDemoAlert,
+  onRefreshUser
 }) => {
   const isAdmin = user.email === 'admin' || user.email === 'admin@aplusexamgen.com' || user.id === 'local-admin';
+  const accessEval = evaluateUserAccess(user);
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
@@ -112,8 +127,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
       resetChapterCache();
       resetSubjectCache();
       resetQuestionCache();
+      resetQuestionTypeCache();
       await syncService.refreshServerCounts(user.id, isAdmin, true);
       await hydrateFallbackCounts(true);
+      if (onRefreshUser) {
+        await onRefreshUser();
+      }
     } catch (_) {}
     setIsSyncingCounts(false);
   };
@@ -146,6 +165,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     { id: 'SAVED_PAPERS', label: 'Saved Papers', icon: <FolderOpen size={19} strokeWidth={1.9} /> },
     { id: 'NEWS_ANNOUNCEMENTS', label: 'News & Announcements', icon: <Megaphone size={19} strokeWidth={1.9} /> },
     ...(isAdmin ? [
+      { id: 'SUBSCRIPTION_MANAGEMENT', label: 'Paid Users Setup', icon: <Crown size={19} strokeWidth={1.9} /> },
       { id: 'PAPER_PATTERNS', label: 'Paper Patterns', icon: <Layout size={19} strokeWidth={1.9} /> },
       { id: 'UPLOAD_PAPER', label: 'Upload Paper', icon: <UploadCloud size={19} strokeWidth={1.9} /> },
       { id: 'MANAGE_CONTENT', label: 'Question Bank', icon: <Database size={19} strokeWidth={1.9} /> },
@@ -358,6 +378,81 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </button>
             </div>
           </div>
+
+          {/* User Plan & Paper Quota Status Card (Non-Admin Users) */}
+          {!isAdmin && (
+            <div className="mb-6 bg-white border border-[#ECEAE4] rounded-2xl p-2 shadow-[0_2px_10px_rgba(15,23,42,0.03)]">
+              <div
+                className={`rounded-xl px-4 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3.5 ${
+                  !accessEval.canGeneratePaper
+                    ? 'bg-red-50/70 border border-red-200/80'
+                    : accessEval.state === 'paid_active'
+                      ? 'bg-emerald-50/60 border border-emerald-200/80'
+                      : 'bg-[#FBF9F5] border border-[#EFECE6]'
+                }`}
+              >
+                <div className="flex items-start sm:items-center gap-3 min-w-0">
+                  <div
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-sm text-white ${
+                      !accessEval.canGeneratePaper
+                        ? 'bg-red-600'
+                        : accessEval.state === 'paid_active'
+                          ? 'bg-emerald-600'
+                          : 'bg-[#C29B61]'
+                    }`}
+                  >
+                    {!accessEval.canGeneratePaper ? (
+                      <Lock size={18} />
+                    ) : accessEval.state === 'paid_active' ? (
+                      <CheckCircle2 size={18} />
+                    ) : (
+                      <Clock size={18} />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs sm:text-sm font-extrabold text-[#0F172A]">
+                        {accessEval.planLabel}
+                      </span>
+                      {accessEval.state === 'trial_active' && accessEval.daysRemaining !== null && (
+                        <span className="text-[11px] font-bold text-[#9E763B] bg-white px-2 py-0.5 rounded-md border border-[#E6D5B8]">
+                          {accessEval.daysRemaining} {accessEval.daysRemaining === 1 ? 'Day' : 'Days'} Left
+                        </span>
+                      )}
+                      {accessEval.state === 'paid_active' && (
+                        <span className="text-[11px] font-bold text-emerald-700 bg-white px-2 py-0.5 rounded-md border border-emerald-200">
+                          Valid till {formatDisplayDate(accessEval.expiresAt)}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#475569] mt-0.5">
+                      Today: <strong className="text-[#0F172A] tabular-nums">{accessEval.dailyUsed} / {accessEval.dailyLimit > 0 ? accessEval.dailyLimit : 'Unlimited'}</strong> papers
+                      {accessEval.monthlyLimit > 0 && (
+                        <>
+                          {' '}· This Month: <strong className="text-[#0F172A] tabular-nums">{accessEval.monthlyUsed} / {accessEval.monthlyLimit}</strong>
+                        </>
+                      )}
+                      {!accessEval.canGeneratePaper && ` · ${accessEval.blockTitle}`}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {accessEval.state !== 'paid_active' && (
+                    <a
+                      href={buildUpgradeWhatsAppUrl(user, accessEval.planLabel)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3.5 py-2 rounded-lg bg-[#25D366] hover:bg-[#1EB958] text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-sm transition-colors"
+                    >
+                      <MessageCircle size={14} />
+                      <span>Upgrade on WhatsApp ({ADMIN_WHATSAPP_DISPLAY})</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Latest Update Strip */}
           {latestAnnouncement && (
@@ -609,10 +704,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     </div>
 
                     <div
+                      onClick={() => onNavigate('SUBSCRIPTION_MANAGEMENT')}
+                      className="bg-[#FBF9F5] hover:bg-[#F5EFE4] border border-[#E6D5B8] rounded-xl p-4 flex items-center gap-3.5 cursor-pointer group transition-all sm:col-span-2"
+                    >
+                      <div className="w-10 h-10 rounded-xl bg-[#C29B61] text-white flex items-center justify-center shrink-0 shadow-sm group-hover:scale-105 transition-transform">
+                        <Crown size={18} />
+                      </div>
+                      <div className="flex-grow min-w-0">
+                        <h3 className="text-sm font-bold text-[#0F172A] truncate">Paid Users Setup</h3>
+                        <p className="text-[#64748B] text-xs mt-0.5 truncate">Grant Paid Access, set validity &amp; daily/monthly paper limits</p>
+                      </div>
+                      <ChevronRight size={16} className="text-[#64748B] group-hover:text-[#0F172A] shrink-0" />
+                    </div>
+
+                    <div
                       onClick={() => onNavigate('UPLOAD_PAPER')}
                       className="bg-[#FBF9F5] hover:bg-[#F5EFE4] border border-[#EFECE6] rounded-xl p-4 flex items-center gap-3.5 cursor-pointer group transition-all sm:col-span-2"
                     >
-                      <div className="w-10 h-10 rounded-xl bg-[#C29B61] text-white flex items-center justify-center shrink-0 shadow-sm group-hover:scale-105 transition-transform">
+                      <div className="w-10 h-10 rounded-xl bg-[#4B5563] text-white flex items-center justify-center shrink-0 shadow-sm group-hover:scale-105 transition-transform">
                         <UploadCloud size={18} />
                       </div>
                       <div className="flex-grow min-w-0">

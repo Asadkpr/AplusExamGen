@@ -9,10 +9,25 @@ import { getQuestionsForChapters } from '../services/questionService';
 import { BubbleSheetPosition, Chapter, QuestionType, Question, PaperPatternSection, User, PaperPattern, Subtopic, SavedPaper, PaperPatternSectionPart } from '../types';
 import { savePaper, updatePaper } from '../services/paperService';
 import { syncService } from '../services/syncService';
-import { updateUser } from '../services/authService';
+import { updateUser, touchUserActivity, refreshUserProfile } from '../services/authService';
+import {
+  evaluateUserAccess,
+  verifyAndRecordPaperGeneration,
+  UserAccessEvaluation,
+  isAdminAccount,
+} from '../services/subscriptionService';
+import { SubscriptionLockModal } from './SubscriptionLockModal';
 import { PrintablePaper } from './PrintablePaper';
 import { CustomPatternModal } from './CustomPatternModal';
-import { sortSectionsByStandardSequence } from './PaperPatterns';
+import { sortSectionsByStandardSequence, getSectionSortRank } from './PaperPatterns';
+import {
+  matchesQuestionType,
+  pickFullBoardPattern,
+  sortSectionsByBoardSequence,
+  renumberSectionTitlesInPlace,
+  deduplicateTypes,
+  canonicalizeTypeForDisplay
+} from '../services/questionTypeService';
 import { useBackHandler, pushBackGuard } from '../services/backNavigationService';
 import { renderFormattedTextWithLatex } from '../services/latexTableRenderer';
 import html2canvas from 'html2canvas';
@@ -32,6 +47,7 @@ interface GeneratePaperProps {
   onBack: () => void;
   initialPattern?: PaperPattern; 
   initialPaper?: SavedPaper;
+  onUserUpdated?: (updatedUser: User) => void;
 }
 
 const STEPS_INFO = [
@@ -115,12 +131,65 @@ const getSectionTagStyles = (type: string) => {
 const isChapterMandatory = (chapterName: string, mandatoryNumbers: string[]) => {
   if (!mandatoryNumbers || mandatoryNumbers.length === 0) return false;
   const match = chapterName.match(/\d+/);
-  if (!match) return false;
-  return mandatoryNumbers.includes(match[0]);
+  const key = match ? match[0] : chapterName;
+  return mandatoryNumbers.includes(key) || mandatoryNumbers.includes(chapterName);
 };
 
-export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, initialPattern, initialPaper }) => {
+export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, initialPattern, initialPaper, onUserUpdated }) => {
   const [step, setStep] = useState(1);
+  const isUserAdmin = isAdminAccount(user);
+  const [lockModalEval, setLockModalEval] = useState<UserAccessEvaluation | null>(null);
+  const [isVerifyingQuota, setIsVerifyingQuota] = useState(false);
+  const [isRefreshingAccess, setIsRefreshingAccess] = useState(false);
+  const hasConsumedQuotaRef = React.useRef<boolean>(Boolean(initialPaper?.id));
+  const currentAccessEval = useMemo(() => evaluateUserAccess(user), [user]);
+
+  // Verify live Firestore subscription on mount for non-admin users creating a new paper
+  useEffect(() => {
+    if (isUserAdmin || initialPaper) return;
+    let active = true;
+    const checkLiveAccess = async () => {
+      try {
+        const fresh = await refreshUserProfile(user.id);
+        if (!active) return;
+        const target = fresh ? { ...user, ...fresh, id: user.id } : user;
+        if (fresh && onUserUpdated) {
+          onUserUpdated(target);
+        }
+        const evalResult = evaluateUserAccess(target);
+        if (!evalResult.canGeneratePaper) {
+          setLockModalEval(evalResult);
+        }
+      } catch (_) {
+        if (!active) return;
+        const evalResult = evaluateUserAccess(user);
+        if (!evalResult.canGeneratePaper) {
+          setLockModalEval(evalResult);
+        }
+      }
+    };
+    checkLiveAccess();
+    return () => { active = false; };
+  }, [user.id, isUserAdmin, initialPaper]);
+
+  const handleRefreshAccessInGenerator = async () => {
+    setIsRefreshingAccess(true);
+    try {
+      const fresh = await refreshUserProfile(user.id);
+      const target = fresh ? { ...user, ...fresh, id: user.id } : user;
+      if (fresh && onUserUpdated) {
+        onUserUpdated(target);
+      }
+      const evalResult = evaluateUserAccess(target);
+      if (evalResult.canGeneratePaper) {
+        setLockModalEval(null);
+      } else {
+        setLockModalEval(evalResult);
+      }
+    } finally {
+      setIsRefreshingAccess(false);
+    }
+  };
   const [selectedClass, setSelectedClass] = useState('');
   const [selectedSubject, setSelectedSubject] = useState('');
   const [selectedChapters, setSelectedChapters] = useState<string[]>([]);
@@ -208,8 +277,10 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
     }
   }, [user.id, user.instituteProfile?.defaultHeaderStyle, user.instituteProfile?.showWatermarkOnPapers, user.instituteProfile?.watermarkOpacity, initialPaper?.headerStyle, initialPaper?.watermarkOpacity]);
   
-  // 🔹 Custom Pattern Modal State
+  // 🔹 Custom Pattern Modal State & Scoped Pool Stats
   const [showCustomPatternModal, setShowCustomPatternModal] = useState(false);
+  const [customPoolQuestions, setCustomPoolQuestions] = useState<Question[]>([]);
+  const [isLoadingCustomPool, setIsLoadingCustomPool] = useState(false);
   
   // 🔹 Improved State for instant subject loading
   const [subjectsMap, setSubjectsMap] = useState<Record<string, string[]>>(SUBJECTS_BY_CLASS || {});
@@ -425,6 +496,127 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
     }
   }, [questionPool, activeTabId, step, sectionSelections, swappingSlot, selectedTopicFilter]);
 
+  const scopedChaptersForCustom = useMemo(() => {
+    if (selectedChapters.length === 0) return availableChapters;
+    return availableChapters.filter(ch => selectedChapters.includes(ch.id));
+  }, [availableChapters, selectedChapters]);
+
+  // Subject's official Full Board Pattern used as default template & sequence reference
+  const defaultBoardPattern = useMemo(
+    () => pickFullBoardPattern(availablePatterns),
+    [availablePatterns]
+  );
+
+  // Filter any chapter question pool strictly to the user's selected chapters & topics, ordered by chapter/topic sequence
+  const filterPoolBySelectedScope = (rawPool: Question[]): Question[] => {
+    let pool = rawPool.filter(q => !q.chapterId || selectedChapters.includes(q.chapterId));
+    if (selectedSubtopics.length > 0) {
+      const allowedTopics = new Set<string>();
+      selectedSubtopics.forEach(st => {
+        const clean = String(st || '').trim().toLowerCase();
+        if (clean) allowedTopics.add(clean);
+      });
+      availableChapters.forEach(ch => {
+        (ch.subtopics || []).forEach(sub => {
+          if (selectedSubtopics.includes(sub.id) || selectedSubtopics.includes(sub.name)) {
+            if (sub.id) allowedTopics.add(sub.id.trim().toLowerCase());
+            if (sub.name) allowedTopics.add(sub.name.trim().toLowerCase());
+          }
+        });
+      });
+      pool = pool.filter(q => {
+        const qt = (q.subtopic || '').trim().toLowerCase();
+        return qt && allowedTopics.has(qt);
+      });
+    }
+
+    // Order questions cleanly by the user's selected chapter sequence & subtopic sequence
+    const chapterOrderMap = new Map<string, number>();
+    const topicOrderMap = new Map<string, number>();
+    availableChapters.forEach((ch, cIdx) => {
+      chapterOrderMap.set(ch.id, cIdx);
+      (ch.subtopics || []).forEach((sub, tIdx) => {
+        topicOrderMap.set(`${ch.id}__${(sub.name || '').trim().toLowerCase()}`, tIdx);
+      });
+    });
+
+    return [...pool].sort((a, b) => {
+      const chA = chapterOrderMap.get(a.chapterId) ?? 9999;
+      const chB = chapterOrderMap.get(b.chapterId) ?? 9999;
+      if (chA !== chB) return chA - chB;
+      const tA = topicOrderMap.get(`${a.chapterId}__${(a.subtopic || '').trim().toLowerCase()}`) ?? 9999;
+      const tB = topicOrderMap.get(`${b.chapterId}__${(b.subtopic || '').trim().toLowerCase()}`) ?? 9999;
+      return tA - tB;
+    });
+  };
+
+  // Preview badges for the Custom Pattern card: ONLY the selected subject & topics' types in Board Pattern order
+  const customCardPreviewTypes = useMemo(() => {
+    const boardSecs = defaultBoardPattern?.sections || [];
+    if (customPoolQuestions.length > 0) {
+      const rawTypes = deduplicateTypes(
+        customPoolQuestions
+          .map(q => canonicalizeTypeForDisplay(q.type || '', isEnglish))
+          .filter(Boolean)
+      );
+      const mapped = deduplicateTypes(
+        rawTypes.map(t => {
+          const bMatch = boardSecs.find(bs => matchesQuestionType(t, bs.type, isEnglish));
+          return bMatch ? bMatch.type : t;
+        })
+      );
+      return [...mapped].sort((a, b) => {
+        const idxA = boardSecs.findIndex(bs => matchesQuestionType(a, bs.type, isEnglish));
+        const idxB = boardSecs.findIndex(bs => matchesQuestionType(b, bs.type, isEnglish));
+        if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+        if (idxA !== -1) return -1;
+        if (idxB !== -1) return 1;
+        return getSectionSortRank(a) - getSectionSortRank(b);
+      });
+    }
+    if (boardSecs.length > 0) {
+      return deduplicateTypes(boardSecs.map(s => s.type));
+    }
+    return ['MCQ', 'Short', 'Long'];
+  }, [customPoolQuestions, defaultBoardPattern, isEnglish]);
+
+  useEffect(() => {
+    if (!selectedSubject || !selectedClass || selectedChapters.length === 0) {
+      setCustomPoolQuestions([]);
+      return;
+    }
+    if (step !== 4 && !showCustomPatternModal) return;
+
+    let cancelled = false;
+    const loadScopedPool = async () => {
+      setIsLoadingCustomPool(true);
+      try {
+        const rawPool = await getQuestionsForChapters(
+          selectedSubject,
+          availableChapters,
+          selectedChapters,
+          false,
+          selectedClass
+        );
+        const pool = filterPoolBySelectedScope(rawPool);
+        if (!cancelled) {
+          setCustomPoolQuestions(pool);
+        }
+      } catch (e) {
+        console.error('Failed loading scoped question pool for custom pattern:', e);
+      } finally {
+        if (!cancelled) {
+          setIsLoadingCustomPool(false);
+        }
+      }
+    };
+
+    loadScopedPool();
+    return () => {
+      cancelled = true;
+    };
+  }, [step, showCustomPatternModal, selectedSubject, selectedClass, availableChapters, selectedChapters, selectedSubtopics]);
+
   useEffect(() => {
     if (selectedSubject && selectedClass) {
       const loadAsyncData = async () => {
@@ -492,7 +684,23 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
 
   const getSelectedQuestions = (): Question[] => {
     const finalQuestions: Question[] = [];
+    const orderedSections = effectiveSections.length > 0 ? effectiveSections : originalSections;
+    const visitedIds = new Set<string>();
+
+    // Emit questions strictly in Board Pattern / section sequence
+    orderedSections.forEach(sec => {
+      visitedIds.add(sec.id);
+      const qIds = sectionSelections[sec.id] || [];
+      qIds.forEach(id => {
+        const found = questionPool.find(q => q.id === id);
+        if (found) {
+          finalQuestions.push({ ...found, targetSectionId: sec.id });
+        }
+      });
+    });
+
     (Object.entries(sectionSelections) as [string, string[]][]).forEach(([sectionId, qIds]) => {
+      if (visitedIds.has(sectionId)) return;
       qIds.forEach(id => {
         const found = questionPool.find(q => q.id === id);
         if (found) {
@@ -500,6 +708,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
         }
       });
     });
+
     return finalQuestions;
   };
 
@@ -519,41 +728,8 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
       .join(', ');
   };
 
-  const normalizeTypeKey = (t: string) => {
-    const upper = (t || '').toUpperCase().trim();
-    if (!upper) return '';
-    if (['MCQ', 'MCQS', 'MULTIPLE CHOICE', 'OBJECTIVE', 'معروضی', 'کثیر'].some(k => upper.includes(k.toUpperCase()))) return 'MCQ';
-    if (['SHORT', 'مختصر'].some(k => upper.includes(k.toUpperCase()))) return 'SHORT';
-    if (['LONG', 'THEORY', 'تفصیلی', 'انشائیہ'].some(k => upper.includes(k.toUpperCase()))) return 'LONG';
-    if (['NUMERICAL', 'PROBLEM', 'حسابی', 'عددی'].some(k => upper.includes(k.toUpperCase()))) return 'NUMERICAL';
-    if (['TRANSLAT', 'ترجمہ'].some(k => upper.includes(k.toUpperCase()))) return 'TRANSLATION';
-    if (['SUMMAR', 'خلاصہ', 'مرکزی خیال'].some(k => upper.includes(k.toUpperCase()))) return 'SUMMARY';
-    if (['ESSAY', 'مضمون'].some(k => upper.includes(k.toUpperCase()))) return 'ESSAY';
-    if (['LETTER', 'خط'].some(k => upper.includes(k.toUpperCase()))) return 'LETTER';
-    if (['APPLICATION', 'درخواست'].some(k => upper.includes(k.toUpperCase()))) return 'APPLICATION';
-    if (['STORY', 'کہانی'].some(k => upper.includes(k.toUpperCase()))) return 'STORY';
-    if (['DIALOGUE', 'مکالمہ'].some(k => upper.includes(k.toUpperCase()))) return 'DIALOGUE';
-    if (['تشریح'].some(k => upper.includes(k.toUpperCase()))) return 'تشریح';
-    if (['IDIOM', 'محاورات'].some(k => upper.includes(k.toUpperCase()))) return 'IDIOMS';
-    if (['PAIR', 'الفاظ معنی'].some(k => upper.includes(k.toUpperCase()))) return 'PAIR';
-    return upper;
-  };
-
   const matchesType = (questionType: string, patternType: string) => {
-    const qT = (questionType || "").toUpperCase().trim();
-    const pT = (patternType || "").toUpperCase().trim();
-    if (qT === pT) return true;
-
-    const normQ = normalizeTypeKey(qT);
-    const normP = normalizeTypeKey(pT);
-    if (normQ && normP && normQ === normP) return true;
-
-    if (isEnglish) {
-       if (normP === 'MCQ' && ['VERB', 'SPELLING', 'MEANING', 'GRAMMAR'].includes(qT)) return true;
-       if (normP === 'DIALOGUE' && qT === 'DIALOGUE') return true;
-       if (pT.includes(qT) || qT.includes(pT)) return true;
-    }
-    return false;
+    return matchesQuestionType(questionType, patternType, isEnglish);
   };
 
   const triggerAutoSelect = () => {
@@ -649,10 +825,8 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
 
   const initializeQuestionSelection = async (forceBypassCache: boolean = false, overrideSections?: PaperPatternSection[]) => {
     setIsLoadingQuestions(true);
-    let pool = await getQuestionsForChapters(selectedSubject, availableChapters, selectedChapters, forceBypassCache, selectedClass);
-    if (selectedSubtopics.length > 0) {
-      pool = pool.filter(q => q.subtopic && selectedSubtopics.includes(q.subtopic));
-    }
+    const rawPool = await getQuestionsForChapters(selectedSubject, availableChapters, selectedChapters, forceBypassCache, selectedClass);
+    const pool = filterPoolBySelectedScope(rawPool);
     setQuestionPool(pool);
     
     const sectionsToUse = overrideSections || (originalSections.length > 0 ? originalSections : effectiveSections);
@@ -775,11 +949,29 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
           attemptCount: Math.min(completeQuestions, sec.attemptCount) 
         } : null;
       }).filter((s): s is PaperPatternSection => s !== null);
-      const sortedUpdated = sortSectionsByStandardSequence(updatedSections, isEnglish);
+      // Preserve exact Board Pattern sequence (only cleanly re-number Q1, Q2, ... if any empty section was removed)
+      const sortedUpdated = renumberSectionTitlesInPlace(updatedSections);
       setEffectiveSections(sortedUpdated);
       setStep(6);
     }
     else if (step === 6) {
+      if (isVerifyingQuota) return;
+      if (!isUserAdmin && !initialPaper && !savedPaperId && !hasConsumedQuotaRef.current) {
+        setIsVerifyingQuota(true);
+        try {
+          const result = await verifyAndRecordPaperGeneration(user);
+          if (onUserUpdated) {
+            onUserUpdated(result.updatedUser);
+          }
+          if (!result.allowed) {
+            setLockModalEval(result.evaluation);
+            return;
+          }
+          hasConsumedQuotaRef.current = true;
+        } finally {
+          setIsVerifyingQuota(false);
+        }
+      }
       if (!paperCode) {
         const code = Math.floor(1000 + Math.random() * 9000).toString();
         setPaperCode(code);
@@ -788,12 +980,18 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
         hasRecordedTodayGenRef.current = true;
         syncService.optimisticTodayPaperGenerated();
       }
+      if (!isUserAdmin && user.id) {
+        touchUserActivity(user.id, true).catch(() => {});
+      }
       setStep(7);
     }
   };
 
   const handlePatternSelect = async (p: PaperPattern) => {
-    const sortedSections = sortSectionsByStandardSequence(p.sections, isEnglish);
+    // Keep predefined Board Pattern order exact; sort custom patterns strictly in the subject's Board Pattern sequence
+    const sortedSections = p.id.startsWith('custom-')
+      ? sortSectionsByBoardSequence(p.sections, defaultBoardPattern, isEnglish, sortSectionsByStandardSequence, getSectionSortRank)
+      : renumberSectionTitlesInPlace(p.sections);
     setSelectedPatternId(p.id);
     setOriginalSections(sortedSections);
     setEffectiveSections(sortedSections);
@@ -803,8 +1001,15 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
     setTimeout(() => setStep(5), 150);
   };
 
+  const clearStaleCustomPattern = () => {
+    if (selectedPatternId.startsWith('custom-')) {
+      setSelectedPatternId('');
+    }
+  };
+
   const toggleChapter = (chapterId: string, chapterSubtopics: Subtopic[]) => {
     if (mandatoryChapterIds.includes(chapterId)) return;
+    clearStaleCustomPattern();
     const isSelected = selectedChapters.includes(chapterId);
     if (isSelected) {
       setSelectedChapters(prev => prev.filter(id => id !== chapterId));
@@ -818,6 +1023,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
   };
 
   const selectAllChapters = () => {
+    clearStaleCustomPattern();
     const selectableChapters = availableChapters.filter(ch => ch.subtopics.length > 0);
     const allIds = selectableChapters.map(ch => ch.id);
     setSelectedChapters(allIds);
@@ -826,6 +1032,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
   };
 
   const deselectAllChapters = () => {
+    clearStaleCustomPattern();
     setSelectedChapters(mandatoryChapterIds);
     const mandatorySubtopicIds = availableChapters
       .filter(ch => mandatoryChapterIds.includes(ch.id))
@@ -834,6 +1041,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
   };
 
   const selectAllSubtopics = (chapterId: string) => {
+    clearStaleCustomPattern();
     const chapter = availableChapters.find(ch => ch.id === chapterId);
     if (!chapter) return;
     const subtopicIds = chapter.subtopics.map(s => s.id);
@@ -841,6 +1049,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
   };
 
   const deselectAllSubtopics = (chapterId: string) => {
+    clearStaleCustomPattern();
     const chapter = availableChapters.find(ch => ch.id === chapterId);
     if (!chapter) return;
     const subtopicIds = chapter.subtopics.map(s => s.id);
@@ -848,6 +1057,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
   };
 
   const toggleSubtopic = (subtopicId: string, parentChapterId: string) => {
+    clearStaleCustomPattern();
     setSelectedSubtopics(prev => prev.includes(subtopicId) ? prev.filter(id => id !== subtopicId) : [...prev, subtopicId]);
   };
 
@@ -900,6 +1110,10 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
           setSavedPaperId(result.id);
         }
         msg = result.success ? (customSuccessMsg || "Paper saved successfully! پیپر کامیابی سے محفوظ ہو گیا ہے۔") : (result.message || "Failed to save paper");
+      }
+
+      if (isSuccess && !isUserAdmin && user.id) {
+        touchUserActivity(user.id, true).catch(() => {});
       }
 
       if (showNotification) {
@@ -1797,15 +2011,23 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
               </div>
 
               {step !== 7 && (
-                <div className="min-w-[40px] sm:min-w-[120px] flex justify-end">
+                <div className="min-w-[40px] sm:min-w-[120px] flex items-center justify-end gap-2">
+                   {!isUserAdmin && !initialPaper && (
+                     <span className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#FBF9F5] border border-[#E6D5B8] text-[10px] font-bold text-[#9E763B] whitespace-nowrap">
+                       <span>
+                         {currentAccessEval.subscription.status === 'paid' ? 'Paid' : 'Demo'}:{' '}
+                         {currentAccessEval.dailyUsed}/{currentAccessEval.dailyLimit > 0 ? currentAccessEval.dailyLimit : '∞'} today
+                       </span>
+                     </span>
+                   )}
                    { (step >= 3 && step <= 5) && (
                      <Button onClick={handleNext} disabled={(step === 3 && selectedChapters.length === 0) || (step === 4 && !selectedPatternId) || (step === 5 && totalSelectedCount === 0)} className="!w-auto py-1.5 px-3 sm:px-5 flex items-center text-[10px] sm:text-xs h-8 sm:h-9">
                        <span className="hidden sm:inline mr-1">Next</span> <ChevronRight size={14} />
                      </Button>
                    )}
                    { step === 6 && (
-                      <Button onClick={handleNext} className="!w-auto py-1.5 px-3 sm:px-5 flex items-center text-[10px] sm:text-xs h-8 sm:h-9">
-                        Preview <ChevronRight size={14} className="ml-1" />
+                      <Button onClick={handleNext} disabled={isVerifyingQuota} className="!w-auto py-1.5 px-3 sm:px-5 flex items-center text-[10px] sm:text-xs h-8 sm:h-9">
+                        {isVerifyingQuota ? 'Checking...' : 'Preview'} <ChevronRight size={14} className="ml-1" />
                       </Button>
                    )}
                 </div>
@@ -1999,36 +2221,44 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                             </span>
                           </div>
                           <span className="text-[11px] text-theme-text-muted font-bold block mt-0.5">
-                            Create custom layout (MCQs, Short & Long)
+                            {defaultBoardPattern
+                              ? `Default: ${defaultBoardPattern.name}`
+                              : 'Create custom layout for selected topics'}
                           </span>
                         </div>
                       </div>
                     </div>
                     <div className="mb-6 flex-grow">
                       <p className="text-xs text-theme-text-muted leading-relaxed mb-3">
-                        Configure MCQs, Short questions, and Long questions as needed.
+                        {defaultBoardPattern
+                          ? `Starts with ${selectedSubject} Full Board Pattern sequence, showing only your selected topics' question types.`
+                          : 'Configure question types and marks for your selected topics in Board Pattern sequence.'}
                       </p>
                       <div className="flex flex-wrap gap-2">
-                        <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10px] font-bold tracking-tight bg-blue-100 text-blue-700 border-blue-200">
-                          MCQs
-                        </span>
-                        <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10px] font-bold tracking-tight bg-emerald-100 text-emerald-700 border-emerald-200">
-                          Short Questions
-                        </span>
-                        <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10px] font-bold tracking-tight bg-purple-100 text-purple-700 border-purple-200">
-                          Long Questions
-                        </span>
+                        {customCardPreviewTypes.slice(0, 8).map((t, i) => (
+                          <span
+                            key={`${t}-${i}`}
+                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10px] font-bold tracking-tight ${getSectionTagStyles(t)} ${isUrdu(t) ? 'font-urdu py-0.5' : ''}`}
+                          >
+                            {t}
+                          </span>
+                        ))}
+                        {customCardPreviewTypes.length > 8 && (
+                          <span className="px-2 py-1 rounded-lg border border-surface-700 bg-surface-900 text-theme-text-muted text-[10px] font-bold">
+                            +{customCardPreviewTypes.length - 8} more
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div className="flex items-center justify-between border-t border-surface-700/50 pt-4 mt-auto">
                       <div className="flex flex-col">
                         <span className="text-[9px] text-theme-text-muted uppercase font-black tracking-widest">Type</span>
                         <span className="text-sm font-black text-gold-500">
-                          {selectedPatternId.startsWith('custom-') ? 'Custom Configured' : 'One-Time Pattern'}
+                          {selectedPatternId.startsWith('custom-') ? 'Custom Configured' : 'Board Base (Custom)'}
                         </span>
                       </div>
                       <div className="flex items-center gap-1 bg-gold-500/10 px-3 py-1.5 rounded-lg text-gold-500 group-hover:bg-gold-500 group-hover:text-black font-black text-xs transition-all">
-                        <span>{selectedPatternId.startsWith('custom-') ? 'Edit Pattern' : 'Create Pattern'}</span>
+                        <span>{selectedPatternId.startsWith('custom-') ? 'Edit Pattern' : 'Customize Pattern'}</span>
                         <ChevronRight size={16} />
                       </div>
                     </div>
@@ -2087,9 +2317,27 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                   onApplyPattern={handlePatternSelect}
                   classLevel={selectedClass}
                   subject={selectedSubject}
-                  availableChapters={availableChapters}
+                  availableChapters={scopedChaptersForCustom}
+                  scopedQuestionPool={customPoolQuestions}
+                  isLoadingQuestionPool={isLoadingCustomPool}
+                  boardPattern={defaultBoardPattern}
                   user={user}
-                  initialPattern={selectedPatternId ? availablePatterns.find(p => p.id === selectedPatternId) : null}
+                  initialPattern={
+                    selectedPatternId.startsWith('custom-') && originalSections.length > 0
+                      ? {
+                          id: selectedPatternId,
+                          name: defaultBoardPattern?.name
+                            ? `${defaultBoardPattern.name} (Custom)`
+                            : `${selectedSubject || 'Class'} Custom Test Pattern`,
+                          description: 'Custom pattern configured by user',
+                          totalMarks: originalSections.reduce((acc, s) => acc + s.attemptCount * s.marksPerQuestion, 0),
+                          timeAllowed: paperTime,
+                          classLevel: selectedClass,
+                          subject: selectedSubject,
+                          sections: originalSections
+                        }
+                      : null
+                  }
                 />
               )}
             </div>
@@ -2402,6 +2650,20 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
             </button>
           </div>
         </div>
+      )}
+      {/* Subscription Lock / Daily or Monthly Quota Reached Modal */}
+      {lockModalEval && (
+        <SubscriptionLockModal
+          isOpen={true}
+          user={user}
+          evaluation={lockModalEval}
+          onClose={() => {
+            setLockModalEval(null);
+            onBack();
+          }}
+          onRefreshAccess={handleRefreshAccessInGenerator}
+          isRefreshing={isRefreshingAccess}
+        />
       )}
     </div>
   );
