@@ -16,6 +16,7 @@ import {
 import { 
   doc, 
   getDoc, 
+  getDocFromCache,
   setDoc, 
   updateDoc, 
   collection, 
@@ -919,6 +920,8 @@ export const resetUserCache = () => {
   lastUsersFetchTime = 0;
   cachedUserCount = null;
   lastUserCountFetchTime = 0;
+  cachedActiveUsers3M = null;
+  lastActiveUsers3MFetchTime = 0;
 };
 
 export const getCachedUserCountSync = (): number | null => {
@@ -1093,8 +1096,228 @@ export const getCachedUsersFromIndexedDB = async (): Promise<User[]> => {
   return getCachedUsersSync();
 };
 
+const ACTIVE_USERS_3M_CACHE_KEY = 'aplus_active_users_3m_cache';
+let cachedActiveUsers3M: User[] | null = null;
+let lastActiveUsers3MFetchTime = 0;
+
+const writeActiveUsers3MCache = (users: User[]) => {
+  if (!Array.isArray(users) || users.length === 0) return;
+  try {
+    const ultraLight = users.map(u => ({
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      mobile: u.mobile,
+      whatsapp: u.whatsapp,
+      createdAt: u.createdAt,
+      lastActiveAt: u.lastActiveAt,
+      isBlocked: u.isBlocked,
+      subscription: u.subscription,
+      paperUsage: u.paperUsage,
+      instituteProfile: u.instituteProfile
+        ? {
+            instituteName: u.instituteProfile.instituteName,
+            contactNumber: u.instituteProfile.contactNumber,
+            city: u.instituteProfile.city,
+          }
+        : undefined,
+    }));
+    localStorage.setItem(ACTIVE_USERS_3M_CACHE_KEY, JSON.stringify(ultraLight));
+  } catch (_) {}
+};
+
+const filterActive3MOrPaid = (
+  users: User[],
+  activityMap: Record<string, number> = {},
+  nowMs: number = Date.now()
+): User[] => {
+  const sinceMs = nowMs - INACTIVE_SCHOOL_THRESHOLD_MS;
+  const dedup = new Map<string, User>();
+  for (const u of users) {
+    if (!u || !u.id) continue;
+    if (u.email === 'admin' || u.email === 'admin@aplusexamgen.com' || u.id === 'local-admin') continue;
+    const isPaid = u.subscription?.status === 'paid';
+    const effectiveLastActive = Math.max(
+      Number(u.lastActiveAt || 0),
+      Number(u.createdAt || 0),
+      Number(u.paperUsage?.lastGeneratedAt || 0),
+      Number(activityMap[u.id] || 0)
+    );
+    if (isPaid || effectiveLastActive >= sinceMs) {
+      dedup.set(u.id, {
+        ...u,
+        lastActiveAt: effectiveLastActive > 0 ? effectiveLastActive : u.lastActiveAt,
+      });
+    }
+  }
+  return Array.from(dedup.values()).sort((a, b) => {
+    const aTime = Math.max(a.lastActiveAt || 0, a.createdAt || 0, a.paperUsage?.lastGeneratedAt || 0, activityMap[a.id] || 0);
+    const bTime = Math.max(b.lastActiveAt || 0, b.createdAt || 0, b.paperUsage?.lastGeneratedAt || 0, activityMap[b.id] || 0);
+    return bTime - aTime;
+  });
+};
+
+export const getCachedActiveUsers3MSync = (): User[] => {
+  if (cachedActiveUsers3M && cachedActiveUsers3M.length > 0) return cachedActiveUsers3M;
+  try {
+    const stored = localStorage.getItem(ACTIVE_USERS_3M_CACHE_KEY);
+    if (stored) {
+      const parsed = JSON.parse(stored);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const filtered = filterActive3MOrPaid(normalizeAndSortUsersList(parsed));
+        if (filtered.length > 0) {
+          cachedActiveUsers3M = filtered;
+          return filtered;
+        }
+      }
+    }
+  } catch (_) {}
+
+  const allCached = getCachedUsersSync();
+  if (allCached.length > 0) {
+    const filtered = filterActive3MOrPaid(allCached);
+    if (filtered.length > 0) {
+      cachedActiveUsers3M = filtered;
+      return filtered;
+    }
+  }
+  return [];
+};
+
+export const getActiveSubscriptionUsers = async (
+  forceRefresh: boolean = false
+): Promise<{ users: User[]; activityMap: Record<string, number> }> => {
+  const now = Date.now();
+  const sinceMs = now - INACTIVE_SCHOOL_THRESHOLD_MS;
+
+  if (
+    !forceRefresh &&
+    cachedActiveUsers3M &&
+    cachedActiveUsers3M.length > 0 &&
+    now - lastActiveUsers3MFetchTime < CACHE_DURATION
+  ) {
+    return { users: cachedActiveUsers3M, activityMap: {} };
+  }
+
+  const collectedMap = new Map<string, User>();
+  const addDocs = (docs: any[]) => {
+    const normalized = normalizeAndSortUsersList(docs);
+    for (const u of normalized) {
+      if (u.id) collectedMap.set(u.id, u);
+    }
+  };
+
+  const runTargetedQuery = async (qRef: any) => {
+    try {
+      const snap = await Promise.race([
+        getDocs(qRef),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 8000)),
+      ]) as any;
+      if (snap && snap.docs) addDocs(snap.docs);
+    } catch (_) {
+      try {
+        const cacheSnap = await getDocsFromCache(qRef);
+        if (!cacheSnap.empty) addDocs(cacheSnap.docs);
+      } catch (_) {}
+    }
+  };
+
+  // 1. Seed from local IndexedDB & localStorage caches immediately (0 network reads)
+  const localUsers = await getCachedUsersFromIndexedDB();
+  if (localUsers.length > 0) {
+    for (const u of localUsers) {
+      if (u.id) collectedMap.set(u.id, u);
+    }
+  }
+
+  // 2. Run small targeted Firestore queries in parallel (ONLY active 3-month users + Paid users + recent paper activity)
+  const usersRef = collection(db, 'users');
+  const [, , , activityMap] = await Promise.all([
+    runTargetedQuery(query(usersRef, where('lastActiveAt', '>=', sinceMs))),
+    runTargetedQuery(query(usersRef, where('createdAt', '>=', sinceMs))),
+    runTargetedQuery(query(usersRef, where('subscription.status', '==', 'paid'))),
+    getRecentPaperActivityMap(sinceMs).catch(() => ({} as Record<string, number>)),
+  ]);
+
+  // 3. Fetch any active paper-creator user docs that weren't in the targeted queries (e.g. legacy accounts missing lastActiveAt)
+  const missingPaperUserIds = Object.keys(activityMap || {})
+    .filter((uid) => uid && uid !== 'admin' && uid !== 'local-admin' && !collectedMap.has(uid))
+    .slice(0, 60);
+
+  if (missingPaperUserIds.length > 0) {
+    const chunkSize = 10;
+    for (let i = 0; i < missingPaperUserIds.length; i += chunkSize) {
+      const chunk = missingPaperUserIds.slice(i, i + chunkSize);
+      await Promise.all(
+        chunk.map(async (uid) => {
+          try {
+            const ref = doc(db, 'users', uid);
+            const snap = await Promise.race([
+              getDoc(ref),
+              new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000)),
+            ]) as any;
+            if (snap?.exists?.()) {
+              const d = snap.data() as User;
+              if (d && d.email !== 'admin' && d.email !== 'admin@aplusexamgen.com') {
+                collectedMap.set(uid, { ...d, id: d.id || uid });
+              }
+            }
+          } catch (_) {
+            try {
+              const cSnap = await getDocFromCache(doc(db, 'users', uid));
+              if (cSnap.exists()) {
+                const d = cSnap.data() as User;
+                if (d && d.email !== 'admin' && d.email !== 'admin@aplusexamgen.com') {
+                  collectedMap.set(uid, { ...d, id: d.id || uid });
+                }
+              }
+            } catch (_) {}
+          }
+        })
+      );
+    }
+  }
+
+  let activeUsers = filterActive3MOrPaid(Array.from(collectedMap.values()), activityMap || {}, now);
+
+  // 4. Fallback: if targeted queries returned 0 (e.g., old accounts without indexed lastActiveAt), try full getAllUsers cache/fetch once and filter
+  if (activeUsers.length === 0) {
+    const allFallback = await getAllUsers(false);
+    if (allFallback.length > 0) {
+      activeUsers = filterActive3MOrPaid(allFallback, activityMap || {}, now);
+    }
+  }
+
+  if (activeUsers.length > 0) {
+    cachedActiveUsers3M = activeUsers;
+    lastActiveUsers3MFetchTime = Date.now();
+    writeActiveUsers3MCache(activeUsers);
+  } else if (cachedActiveUsers3M && cachedActiveUsers3M.length > 0) {
+    return { users: cachedActiveUsers3M, activityMap: activityMap || {} };
+  }
+
+  return { users: activeUsers, activityMap: activityMap || {} };
+};
+
 export const patchCachedUser = (userId: string, patch: Partial<User>) => {
   if (!userId) return;
+  if (cachedActiveUsers3M && cachedActiveUsers3M.length > 0) {
+    cachedActiveUsers3M = cachedActiveUsers3M.map((u) => (u.id === userId ? { ...u, ...patch } : u));
+    writeActiveUsers3MCache(cachedActiveUsers3M);
+  } else {
+    try {
+      const stored3m = localStorage.getItem(ACTIVE_USERS_3M_CACHE_KEY);
+      if (stored3m) {
+        const parsed = JSON.parse(stored3m);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const updated3m = parsed.map((u: User) => (u.id === userId ? { ...u, ...patch } : u));
+          cachedActiveUsers3M = updated3m;
+          writeActiveUsers3MCache(updated3m);
+        }
+      }
+    } catch (_) {}
+  }
+
   if (cachedUsers && cachedUsers.length > 0) {
     cachedUsers = cachedUsers.map((u) => (u.id === userId ? { ...u, ...patch } : u));
     writeLocalUsersBackup(cachedUsers);

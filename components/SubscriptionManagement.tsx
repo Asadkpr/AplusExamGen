@@ -1,11 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { User, SubscriptionPlanStatus, UserSubscription } from '../types';
 import {
-  getAllUsers,
-  getCachedUsersSync,
-  getCachedUsersFromIndexedDB,
-  getCachedUserCountSync,
-  getUserCount,
+  getActiveSubscriptionUsers,
+  getCachedActiveUsers3MSync,
+  findUserByIdentifier,
 } from '../services/authService';
 import {
   evaluateUserAccess,
@@ -62,16 +60,25 @@ const formatWhatsAppDirectLink = (phone?: string, userName?: string, schoolName?
   return `https://wa.me/${intl}?text=${encodeURIComponent(greeting)}`;
 };
 
+const formatLastActiveLabel = (ms?: number): string => {
+  if (!ms || !Number.isFinite(ms) || ms <= 0) return 'Active recently';
+  const diffDays = Math.max(0, Math.floor((Date.now() - ms) / (24 * 60 * 60 * 1000)));
+  if (diffDays === 0) return 'Active Today';
+  if (diffDays === 1) return 'Active Yesterday';
+  if (diffDays < 30) return `Active ${diffDays}d ago`;
+  const months = Math.floor(diffDays / 30);
+  return `Active ${months}mo ago`;
+};
+
 export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ user, onBack }) => {
   const [users, setUsers] = useState<User[]>(() => {
-    const initial = getCachedUsersSync().filter((u) => !isAdminAccount(u));
-    initial.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    return initial;
+    return getCachedActiveUsers3MSync().filter((u) => !isAdminAccount(u));
   });
-  const [fallbackTotalCount, setFallbackTotalCount] = useState<number>(() => getCachedUserCountSync() || 0);
+  const [activityMap, setActivityMap] = useState<Record<string, number>>({});
   const [visibleLimit, setVisibleLimit] = useState<number>(100);
-  const [isLoading, setIsLoading] = useState<boolean>(() => getCachedUsersSync().length === 0);
+  const [isLoading, setIsLoading] = useState<boolean>(() => getCachedActiveUsers3MSync().length === 0);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isSearchingDb, setIsSearchingDb] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [showInstructions, setShowInstructions] = useState(true);
@@ -96,42 +103,52 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
     setTimeout(() => setToast(null), 4000);
   };
 
-  const applyUsersList = (list: User[]) => {
-    const nonAdminUsers = (list || []).filter((u) => u && !isAdminAccount(u));
-    nonAdminUsers.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    if (nonAdminUsers.length > 0) {
-      setUsers(nonAdminUsers);
-      setFallbackTotalCount(nonAdminUsers.length);
-      setIsLoading(false);
-    }
-    return nonAdminUsers.length;
-  };
-
   const loadUsers = async (forceRefresh: boolean = false) => {
     if (forceRefresh) setIsRefreshing(true);
     else if (users.length === 0) setIsLoading(true);
 
     try {
-      // 1. Instant local IndexedDB cache hydration (~15ms, 0 Firestore network reads)
-      if (!forceRefresh) {
-        const cachedList = await getCachedUsersFromIndexedDB();
-        applyUsersList(cachedList);
+      const { users: activeList, activityMap: recentMap } = await getActiveSubscriptionUsers(forceRefresh);
+      const nonAdminUsers = (activeList || []).filter((u) => u && !isAdminAccount(u));
+      if (nonAdminUsers.length > 0 || forceRefresh) {
+        setUsers(nonAdminUsers);
       }
-
-      // 2. Live / Smart-cached fetch from Firestore (automatically falls back to cache on quota/timeout)
-      const list = await getAllUsers(forceRefresh);
-      const count = applyUsersList(list);
-
-      if (count === 0) {
-        const knownCount = await getUserCount(false).catch(() => 0);
-        if (knownCount > 0) setFallbackTotalCount(knownCount);
+      if (recentMap && Object.keys(recentMap).length > 0) {
+        setActivityMap(recentMap);
       }
     } catch (err) {
-      console.error('Failed to load users for Paid Users Setup:', err);
-      showToast('error', 'Could not sync latest schools from server. Showing cached data.');
+      console.error('Failed to load active schools for Paid Users Setup:', err);
+      showToast('error', 'Could not sync latest active schools. Showing cached data.');
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
+    }
+  };
+
+  const handleDirectDatabaseLookup = async () => {
+    const q = searchQuery.trim();
+    if (!q) return;
+    setIsSearchingDb(true);
+    try {
+      const matched = await findUserByIdentifier(q);
+      if (matched?.user && !isAdminAccount(matched.user)) {
+        const foundUser = matched.user;
+        setUsers((prev) => {
+          const exists = prev.some((u) => u.id === foundUser.id);
+          if (exists) {
+            return prev.map((u) => (u.id === foundUser.id ? foundUser : u));
+          }
+          return [foundUser, ...prev];
+        });
+        setStatusFilter('ALL');
+        showToast('success', `Found account: ${foundUser.instituteProfile?.instituteName || foundUser.name}`);
+      } else {
+        showToast('error', `No account found matching "${q}". Try exact email or mobile number.`);
+      }
+    } catch (_) {
+      showToast('error', 'Database lookup failed. Please try again.');
+    } finally {
+      setIsSearchingDb(false);
     }
   };
 
@@ -595,9 +612,9 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
                 <Users size={18} />
               </div>
               <div className="min-w-0">
-                <p className="text-xs text-[#64748B] font-medium truncate">Total Users</p>
+                <p className="text-xs text-[#64748B] font-medium truncate">Active Schools (3M)</p>
                 <p className="text-xl font-extrabold text-[#0F172A] tabular-nums">
-                  {(stats.total > 0 ? stats.total : fallbackTotalCount).toLocaleString()}
+                  {stats.total.toLocaleString()}
                 </p>
               </div>
             </div>
@@ -642,24 +659,54 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
 
         {/* Search & Filter Toolbar */}
         <section className="bg-white border border-[#ECEAE4] rounded-2xl p-4 shadow-[0_2px_12px_rgba(15,23,42,0.04)] space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#F1F5F9]">
+            <div className="text-xs font-bold text-[#0F172A] flex items-center gap-2">
+              <span>Active Schools (Last 3 Months) &amp; Paid Users</span>
+              <span className="px-2 py-0.5 rounded-md bg-[#FBF6EE] border border-[#E6D5B8] text-[#9E763B] text-[11px] font-extrabold tabular-nums">
+                {stats.total} shown
+              </span>
+            </div>
+            <span className="text-[11px] text-[#64748B]">
+              Sorted by most recently active · Inactive 3M+ accounts hidden automatically
+            </span>
+          </div>
+
           <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
-            {/* Search Input */}
-            <div className="relative flex-1 max-w-md">
-              <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#64748B]" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search by school, user name, email, or phone..."
-                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#C29B61] focus:bg-white transition-colors"
-              />
+            {/* Search Input + Direct DB Lookup */}
+            <div className="flex items-center gap-2 flex-1 max-w-lg">
+              <div className="relative flex-1">
+                <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#64748B]" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && searchQuery.trim().length >= 3 && filteredUsers.length === 0) {
+                      handleDirectDatabaseLookup();
+                    }
+                  }}
+                  placeholder="Search by school, name, email, or WhatsApp..."
+                  className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#C29B61] focus:bg-white transition-colors"
+                />
+              </div>
+              {searchQuery.trim().length >= 3 && (
+                <button
+                  type="button"
+                  onClick={handleDirectDatabaseLookup}
+                  disabled={isSearchingDb}
+                  title="Search full database by exact email or phone"
+                  className="px-3 py-2.5 rounded-xl bg-[#FBF9F5] hover:bg-[#F3ECE0] border border-[#E2D9C8] text-xs font-bold text-[#9E763B] whitespace-nowrap cursor-pointer disabled:opacity-60"
+                >
+                  {isSearchingDb ? 'Finding...' : 'Find in DB'}
+                </button>
+              )}
             </div>
 
             {/* Filter Segmented Tabs */}
             <div className="flex flex-wrap items-center gap-1.5 bg-[#F4F6F9] p-1 rounded-xl border border-[#E2E8F0]">
               {(
                 [
-                  { id: 'ALL', label: `All (${stats.total})` },
+                  { id: 'ALL', label: `Active (${stats.total})` },
                   { id: 'PAID', label: `Paid (${stats.paidActive})` },
                   { id: 'TRIAL', label: `Free Demo (${stats.trialActive})` },
                   { id: 'EXPIRED_LOCKED', label: `Expired / Locked (${stats.expiredOrLocked})` },
@@ -684,31 +731,44 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
           {/* Users Table / Responsive Cards */}
           {isLoading && users.length === 0 ? (
             <div className="py-16 text-center text-sm text-[#64748B] font-medium">
-              Loading registered schools &amp; subscription status...
+              Loading active schools from the last 3 months...
             </div>
           ) : filteredUsers.length === 0 ? (
             <div className="py-14 text-center space-y-3">
               <p className="text-sm font-bold text-[#0F172A]">
                 {users.length === 0
-                  ? 'Registered schools could not be loaded right now'
-                  : 'No matching users found'}
+                  ? 'Active schools could not be loaded right now'
+                  : 'No matching active schools found'}
               </p>
               <p className="text-xs text-[#64748B] max-w-md mx-auto">
                 {users.length === 0
-                  ? 'Your Firebase daily read quota may be temporarily reached or the connection timed out. Click Retry below to sync again.'
-                  : 'Try clearing your search query or selecting a different status filter.'}
+                  ? 'Click Retry below to load active schools (last 3 months), or enter a user email / mobile number above and click Find in DB.'
+                  : 'Try clearing your search filter, or click Find in DB to search older accounts by exact email or phone number.'}
               </p>
-              {users.length === 0 && (
-                <button
-                  type="button"
-                  onClick={() => loadUsers(true)}
-                  disabled={isRefreshing}
-                  className="px-4 py-2 rounded-lg bg-[#C29B61] hover:bg-[#B0894F] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-60"
-                >
-                  <RefreshCw size={13} className={isRefreshing ? 'animate-spin' : ''} />
-                  <span>{isRefreshing ? 'Retrying...' : 'Retry Loading Schools'}</span>
-                </button>
-              )}
+              <div className="flex items-center justify-center gap-2">
+                {searchQuery.trim().length >= 3 && (
+                  <button
+                    type="button"
+                    onClick={handleDirectDatabaseLookup}
+                    disabled={isSearchingDb}
+                    className="px-4 py-2 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-60"
+                  >
+                    <Search size={13} />
+                    <span>{isSearchingDb ? 'Searching...' : `Search Full DB for "${searchQuery.trim()}"`}</span>
+                  </button>
+                )}
+                {users.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => loadUsers(true)}
+                    disabled={isRefreshing}
+                    className="px-4 py-2 rounded-lg bg-[#C29B61] hover:bg-[#B0894F] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw size={13} className={isRefreshing ? 'animate-spin' : ''} />
+                    <span>{isRefreshing ? 'Retrying...' : 'Retry Loading Active Schools'}</span>
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div className="overflow-x-auto -mx-4 sm:mx-0">
@@ -756,7 +816,17 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
                           <div className="text-xs font-semibold text-[#1E293B] tabular-nums">
                             {u.whatsapp || u.mobile || u.instituteProfile?.contactNumber || '—'}
                           </div>
-                          <div className="text-[11px] text-[#64748B] mt-0.5">
+                          <div className="text-[11px] text-emerald-700 font-semibold mt-0.5">
+                            {formatLastActiveLabel(
+                              Math.max(
+                                u.lastActiveAt || 0,
+                                u.createdAt || 0,
+                                u.paperUsage?.lastGeneratedAt || 0,
+                                activityMap[u.id] || 0
+                              )
+                            )}
+                          </div>
+                          <div className="text-[10px] text-[#94A3B8] mt-0.5">
                             Joined {formatDisplayDate(u.createdAt)}
                           </div>
                         </td>
