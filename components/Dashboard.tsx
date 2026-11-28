@@ -101,10 +101,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
     if (isAdmin) {
       try {
         const users = await getAllUsers(force);
-        if (users.length > 0) {
-          setUserCount(users.length);
-          syncService.optimisticUserCountUpdated(users.length);
-        }
+        setUserCount(users.length);
+        syncService.setExactSchoolCount(users.length);
       } catch (_) {}
 
       try {

@@ -141,21 +141,28 @@ class SyncService {
     this.stats.todayPapersCount = todayCount;
 
     let uCount = 0;
+    let hasStoredUsers = false;
     if (storedUsers !== null) {
       const u = parseInt(storedUsers, 10);
-      if (!isNaN(u) && u > 0) uCount = u;
-    }
-    try {
-      const rawUsers = localStorage.getItem('aplus_all_users_backup');
-      if (rawUsers) {
-        const arr = JSON.parse(rawUsers);
-        if (Array.isArray(arr) && arr.length > uCount) {
-          uCount = arr.length;
-          localStorage.setItem('total_users_count', uCount.toString());
-        }
+      if (!isNaN(u) && u >= 0) {
+        uCount = u;
+        hasStoredUsers = true;
       }
-    } catch (_) {}
-    if (uCount > 0 || storedUsers !== null) {
+    }
+    if (!hasStoredUsers) {
+      try {
+        const rawUsers = localStorage.getItem('aplus_all_users_backup');
+        if (rawUsers) {
+          const arr = JSON.parse(rawUsers);
+          if (Array.isArray(arr)) {
+            uCount = arr.length;
+            hasStoredUsers = true;
+            localStorage.setItem('total_users_count', uCount.toString());
+          }
+        }
+      } catch (_) {}
+    }
+    if (hasStoredUsers) {
       this.stats.schoolsCount = uCount;
     }
 
@@ -260,8 +267,8 @@ class SyncService {
       }
     } catch (_) {}
 
-    // 2. Users/Schools from IndexedDB cache
-    if (effectiveAdmin) {
+    // 2. Users/Schools from IndexedDB cache (only seed if we do not already have a synced count)
+    if (effectiveAdmin && this.stats.schoolsCount === 0 && localStorage.getItem('total_users_count') === null) {
       try {
         const usersSnap = await getDocsFromCache(collection(db, 'users'));
         if (!usersSnap.empty) {
@@ -269,13 +276,8 @@ class SyncService {
             .map(d => d.data())
             .filter((u: any) => u && u.email !== 'admin' && u.email !== 'admin@aplusexamgen.com' && u.id !== 'local-admin');
           const count = validUsers.length;
-          if (count > 0 && count >= this.stats.schoolsCount) {
-            this.stats.schoolsCount = count;
-            localStorage.setItem('total_users_count', count.toString());
-            try {
-              localStorage.setItem('aplus_all_users_backup', JSON.stringify(validUsers));
-            } catch (_) {}
-          }
+          this.stats.schoolsCount = count;
+          localStorage.setItem('total_users_count', count.toString());
         }
       } catch (_) {}
     }
@@ -330,7 +332,7 @@ class SyncService {
         const metaSnap = await safeTimeout(getDoc(doc(db, STATS_COLLECTION, STATS_DOC)), 5000);
         if (metaSnap.exists()) {
           const data = metaSnap.data();
-          if (typeof data.schoolsCount === 'number' && data.schoolsCount > 0) {
+          if (typeof data.schoolsCount === 'number' && data.schoolsCount >= 0) {
             this.stats.schoolsCount = data.schoolsCount;
             localStorage.setItem('total_users_count', data.schoolsCount.toString());
           }
@@ -411,14 +413,20 @@ class SyncService {
 
       if (effectiveAdmin && Date.now() > this.quotaCooldownUntil) {
         try {
-          const usersSnap = await safeTimeout(getCountFromServer(collection(db, 'users')), 4500);
+          const usersRef = collection(db, 'users');
+          const [usersSnap, adminEmailSnap, adminShortSnap] = await Promise.all([
+            safeTimeout(getCountFromServer(usersRef), 4500),
+            safeTimeout(getCountFromServer(query(usersRef, where('email', '==', 'admin@aplusexamgen.com'))), 4500).catch(() => null),
+            safeTimeout(getCountFromServer(query(usersRef, where('email', '==', 'admin'))), 4500).catch(() => null),
+          ]);
           const totalRaw = usersSnap.data().count;
-          const exactSchools = Math.max(0, totalRaw > 1 ? totalRaw - 1 : totalRaw);
-          if (exactSchools > 0) {
-            this.stats.schoolsCount = exactSchools;
-            localStorage.setItem('total_users_count', exactSchools.toString());
-            updatedCloudMeta.schoolsCount = exactSchools;
-          }
+          const adminDocsCount =
+            (adminEmailSnap ? adminEmailSnap.data().count : 0) +
+            (adminShortSnap ? adminShortSnap.data().count : 0);
+          const exactSchools = Math.max(0, totalRaw - adminDocsCount);
+          this.stats.schoolsCount = exactSchools;
+          localStorage.setItem('total_users_count', exactSchools.toString());
+          updatedCloudMeta.schoolsCount = exactSchools;
         } catch (e: any) {
           if (this.isQuotaError(e)) {
             this.triggerQuotaCooldown();
@@ -614,19 +622,31 @@ class SyncService {
   }
 
   public optimisticSchoolDeleted() {
-    this.stats.schoolsCount = Math.max(0, this.stats.schoolsCount - 1);
-    localStorage.setItem('total_users_count', this.stats.schoolsCount.toString());
-    this.incrementCloudStatsField('schoolsCount', -1);
+    this.optimisticSchoolsDeletedBulk(1);
+  }
+
+  public optimisticSchoolsDeletedBulk(deletedCount: number) {
+    if (deletedCount <= 0) return;
+    this.stats.schoolsCount = Math.max(0, this.stats.schoolsCount - deletedCount);
+    try {
+      localStorage.setItem('total_users_count', this.stats.schoolsCount.toString());
+    } catch (_) {}
+    this.persistCloudStatsMetadata({ schoolsCount: this.stats.schoolsCount });
+    this.notify();
+  }
+
+  public setExactSchoolCount(count: number) {
+    const cleanCount = Math.max(0, Math.floor(Number(count) || 0));
+    this.stats.schoolsCount = cleanCount;
+    try {
+      localStorage.setItem('total_users_count', cleanCount.toString());
+    } catch (_) {}
+    this.persistCloudStatsMetadata({ schoolsCount: cleanCount });
     this.notify();
   }
 
   public optimisticUserCountUpdated(count: number) {
-    this.stats.schoolsCount = count;
-    localStorage.setItem('total_users_count', count.toString());
-    if (count > 0) {
-      this.persistCloudStatsMetadata({ schoolsCount: count });
-    }
-    this.notify();
+    this.setExactSchoolCount(count);
   }
 
   private initFirestoreListeners(userId?: string, isAdmin?: boolean) {
@@ -639,7 +659,7 @@ class SyncService {
       const unsubStatsDoc = onSnapshot(statsDocRef, (snap) => {
         if (snap.exists()) {
           const data = snap.data();
-          if (typeof data.schoolsCount === 'number' && data.schoolsCount > 0) {
+          if (typeof data.schoolsCount === 'number' && data.schoolsCount >= 0) {
             this.stats.schoolsCount = data.schoolsCount;
             localStorage.setItem('total_users_count', data.schoolsCount.toString());
           }

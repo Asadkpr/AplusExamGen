@@ -112,6 +112,7 @@ export const executeAsAdmin = async <T>(operation: () => Promise<T>): Promise<T>
 };
 
 const removeUsersFromLocalBackup = (userIds: Set<string>) => {
+  let updatedFromBackup = false;
   try {
     const stored = localStorage.getItem('aplus_all_users_backup');
     if (stored) {
@@ -119,11 +120,29 @@ const removeUsersFromLocalBackup = (userIds: Set<string>) => {
       if (Array.isArray(parsed)) {
         const remaining = parsed.filter(u => u && !userIds.has(u.id));
         localStorage.setItem('aplus_all_users_backup', JSON.stringify(remaining));
-        localStorage.setItem('total_users_count', remaining.length.toString());
-        syncService.optimisticUserCountUpdated(remaining.length);
+        cachedUsers = remaining;
+        cachedUserCount = remaining.length;
+        syncService.setExactSchoolCount(remaining.length);
+        updatedFromBackup = true;
       }
     }
   } catch (_) {}
+
+  try {
+    const stored3m = localStorage.getItem('aplus_active_users_3m_cache');
+    if (stored3m) {
+      const parsed3m: User[] = JSON.parse(stored3m);
+      if (Array.isArray(parsed3m)) {
+        const remaining3m = parsed3m.filter(u => u && !userIds.has(u.id));
+        localStorage.setItem('aplus_active_users_3m_cache', JSON.stringify(remaining3m));
+        cachedActiveUsers3M = remaining3m;
+      }
+    }
+  } catch (_) {}
+
+  if (!updatedFromBackup && userIds.size > 0) {
+    syncService.optimisticSchoolsDeletedBulk(userIds.size);
+  }
 };
 
 export const touchUserActivity = async (userId: string, force: boolean = false): Promise<number> => {
@@ -159,10 +178,10 @@ export const touchUserActivity = async (userId: string, force: boolean = false):
 export const deleteUserPermanently = async (userId: string): Promise<boolean> => {
   if (!userId || userId === 'local-admin') return false;
 
-  // Clear cache
+  // Clear memory caches (local backup & syncService updated accurately once delete confirms)
   cachedUsers = null;
   cachedUserCount = null;
-  syncService.optimisticSchoolDeleted();
+  cachedActiveUsers3M = null;
 
   // Delete all saved papers belonging to this school first
   try {
@@ -207,6 +226,7 @@ export const deleteUsersPermanentlyBulk = async (
 
   cachedUsers = null;
   cachedUserCount = null;
+  cachedActiveUsers3M = null;
 
   // 1. Delete all saved papers created by these schools
   let deletedPapers = 0;
@@ -943,15 +963,28 @@ export const getUserCount = async (forceRefresh: boolean = false): Promise<numbe
   // Fast count: transfers 0 documents, only the count aggregate in milliseconds
   try {
     const coll = collection(db, "users");
-    const countPromise = getCountFromServer(coll);
-    const timeoutPromise = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Count timeout')), 8000));
-    const snapshot = await Promise.race([countPromise, timeoutPromise]);
+    const [snapshot, adminEmailSnap, adminShortSnap] = await Promise.all([
+      Promise.race([
+        getCountFromServer(coll),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Count timeout')), 8000)),
+      ]),
+      Promise.race([
+        getCountFromServer(query(coll, where('email', '==', ADMIN_EMAIL))),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
+      ]).catch(() => null),
+      Promise.race([
+        getCountFromServer(query(coll, where('email', '==', 'admin'))),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
+      ]).catch(() => null),
+    ]);
     const totalRaw = snapshot.data().count;
-    // Exclude the 1 admin account if count > 0
-    const count = Math.max(0, totalRaw > 1 ? totalRaw - 1 : totalRaw);
+    const adminDocs =
+      (adminEmailSnap ? adminEmailSnap.data().count : 0) +
+      (adminShortSnap ? adminShortSnap.data().count : 0);
+    const count = Math.max(0, totalRaw - adminDocs);
     cachedUserCount = count;
     lastUserCountFetchTime = Date.now();
-    localStorage.setItem('total_users_count', count.toString());
+    syncService.setExactSchoolCount(count);
     return count;
   } catch (err: any) {
     try {
@@ -1030,7 +1063,7 @@ const readLocalUsersBackup = (): User[] => {
 };
 
 const writeLocalUsersBackup = (users: User[]) => {
-  if (!Array.isArray(users) || users.length === 0) return;
+  if (!Array.isArray(users)) return;
   try {
     localStorage.setItem('total_users_count', users.length.toString());
     const lightUsers = users.map(u => {
@@ -1101,9 +1134,8 @@ let cachedActiveUsers3M: User[] | null = null;
 let lastActiveUsers3MFetchTime = 0;
 
 const writeActiveUsers3MCache = (users: User[]) => {
-  if (!Array.isArray(users) || users.length === 0) return;
   try {
-    const ultraLight = users.map(u => ({
+    const ultraLight = (users || []).map(u => ({
       id: u.id,
       name: u.name,
       email: u.email,
@@ -1126,79 +1158,104 @@ const writeActiveUsers3MCache = (users: User[]) => {
   } catch (_) {}
 };
 
+/**
+ * Single source of truth for effective last activity timestamp of a school,
+ * shared identically across Dashboard, Registered Schools, and Paid Users Setup.
+ */
+export const getEffectiveSchoolLastActiveAt = (
+  u: User,
+  activityMap: Record<string, number> = {}
+): number => {
+  return Math.max(
+    Number(u?.lastActiveAt || 0),
+    Number(u?.createdAt || 0),
+    Number(u?.paperUsage?.lastGeneratedAt || 0),
+    Number(activityMap[u?.id] || 0)
+  );
+};
+
+/**
+ * Single source of truth for whether a school is Active within the last 3 months (90 days).
+ * Paid accounts are always included as active. Accounts missing timestamps default to active.
+ */
+export const isSchoolActiveWithin3Months = (
+  u: User,
+  activityMap: Record<string, number> = {},
+  nowMs: number = Date.now()
+): boolean => {
+  if (!u || !u.id) return false;
+  if (u.email === 'admin' || u.email === ADMIN_EMAIL || u.id === 'local-admin') return false;
+  if (u.subscription?.status === 'paid') return true;
+  const effectiveLastActive = getEffectiveSchoolLastActiveAt(u, activityMap);
+  if (effectiveLastActive <= 0) return true;
+  return nowMs - effectiveLastActive < INACTIVE_SCHOOL_THRESHOLD_MS;
+};
+
 const filterActive3MOrPaid = (
   users: User[],
   activityMap: Record<string, number> = {},
   nowMs: number = Date.now()
 ): User[] => {
-  const sinceMs = nowMs - INACTIVE_SCHOOL_THRESHOLD_MS;
   const dedup = new Map<string, User>();
   for (const u of users) {
-    if (!u || !u.id) continue;
-    if (u.email === 'admin' || u.email === 'admin@aplusexamgen.com' || u.id === 'local-admin') continue;
-    const isPaid = u.subscription?.status === 'paid';
-    const effectiveLastActive = Math.max(
-      Number(u.lastActiveAt || 0),
-      Number(u.createdAt || 0),
-      Number(u.paperUsage?.lastGeneratedAt || 0),
-      Number(activityMap[u.id] || 0)
-    );
-    if (isPaid || effectiveLastActive >= sinceMs) {
-      dedup.set(u.id, {
-        ...u,
-        lastActiveAt: effectiveLastActive > 0 ? effectiveLastActive : u.lastActiveAt,
-      });
-    }
+    if (!isSchoolActiveWithin3Months(u, activityMap, nowMs)) continue;
+    const effectiveLastActive = getEffectiveSchoolLastActiveAt(u, activityMap);
+    dedup.set(u.id, {
+      ...u,
+      lastActiveAt: effectiveLastActive > 0 ? effectiveLastActive : u.lastActiveAt,
+    });
   }
   return Array.from(dedup.values()).sort((a, b) => {
-    const aTime = Math.max(a.lastActiveAt || 0, a.createdAt || 0, a.paperUsage?.lastGeneratedAt || 0, activityMap[a.id] || 0);
-    const bTime = Math.max(b.lastActiveAt || 0, b.createdAt || 0, b.paperUsage?.lastGeneratedAt || 0, activityMap[b.id] || 0);
+    const aTime = getEffectiveSchoolLastActiveAt(a, activityMap);
+    const bTime = getEffectiveSchoolLastActiveAt(b, activityMap);
     return bTime - aTime;
   });
 };
 
 export const getCachedActiveUsers3MSync = (): User[] => {
   if (cachedActiveUsers3M && cachedActiveUsers3M.length > 0) return cachedActiveUsers3M;
+  const allCached = getCachedUsersSync();
+  if (allCached.length > 0) {
+    const filtered = filterActive3MOrPaid(allCached);
+    cachedActiveUsers3M = filtered;
+    return filtered;
+  }
   try {
     const stored = localStorage.getItem(ACTIVE_USERS_3M_CACHE_KEY);
     if (stored) {
       const parsed = JSON.parse(stored);
       if (Array.isArray(parsed) && parsed.length > 0) {
         const filtered = filterActive3MOrPaid(normalizeAndSortUsersList(parsed));
-        if (filtered.length > 0) {
-          cachedActiveUsers3M = filtered;
-          return filtered;
-        }
+        cachedActiveUsers3M = filtered;
+        return filtered;
       }
     }
   } catch (_) {}
-
-  const allCached = getCachedUsersSync();
-  if (allCached.length > 0) {
-    const filtered = filterActive3MOrPaid(allCached);
-    if (filtered.length > 0) {
-      cachedActiveUsers3M = filtered;
-      return filtered;
-    }
-  }
   return [];
 };
 
 export const getActiveSubscriptionUsers = async (
   forceRefresh: boolean = false
-): Promise<{ users: User[]; activityMap: Record<string, number> }> => {
+): Promise<{ users: User[]; totalDbSchools: number; activityMap: Record<string, number> }> => {
   const now = Date.now();
   const sinceMs = now - INACTIVE_SCHOOL_THRESHOLD_MS;
 
-  if (
-    !forceRefresh &&
-    cachedActiveUsers3M &&
-    cachedActiveUsers3M.length > 0 &&
-    now - lastActiveUsers3MFetchTime < CACHE_DURATION
-  ) {
-    return { users: cachedActiveUsers3M, activityMap: {} };
+  // 1. Fetch exact DB users list + recent 3-month paper activity in parallel (identical source to Registered Schools!)
+  const [allDbUsers, activityMap] = await Promise.all([
+    getAllUsers(forceRefresh),
+    getRecentPaperActivityMap(sinceMs).catch(() => ({} as Record<string, number>)),
+  ]);
+
+  if (allDbUsers.length > 0) {
+    const activeUsers = filterActive3MOrPaid(allDbUsers, activityMap || {}, now);
+    cachedActiveUsers3M = activeUsers;
+    lastActiveUsers3MFetchTime = Date.now();
+    writeActiveUsers3MCache(activeUsers);
+    syncService.setExactSchoolCount(allDbUsers.length);
+    return { users: activeUsers, totalDbSchools: allDbUsers.length, activityMap: activityMap || {} };
   }
 
+  // 2. Fallback if full getAllUsers returned empty (e.g., quota throttled on full scan): run small targeted 3M queries
   const collectedMap = new Map<string, User>();
   const addDocs = (docs: any[]) => {
     const normalized = normalizeAndSortUsersList(docs);
@@ -1222,24 +1279,13 @@ export const getActiveSubscriptionUsers = async (
     }
   };
 
-  // 1. Seed from local IndexedDB & localStorage caches immediately (0 network reads)
-  const localUsers = await getCachedUsersFromIndexedDB();
-  if (localUsers.length > 0) {
-    for (const u of localUsers) {
-      if (u.id) collectedMap.set(u.id, u);
-    }
-  }
-
-  // 2. Run small targeted Firestore queries in parallel (ONLY active 3-month users + Paid users + recent paper activity)
   const usersRef = collection(db, 'users');
-  const [, , , activityMap] = await Promise.all([
+  await Promise.all([
     runTargetedQuery(query(usersRef, where('lastActiveAt', '>=', sinceMs))),
     runTargetedQuery(query(usersRef, where('createdAt', '>=', sinceMs))),
     runTargetedQuery(query(usersRef, where('subscription.status', '==', 'paid'))),
-    getRecentPaperActivityMap(sinceMs).catch(() => ({} as Record<string, number>)),
   ]);
 
-  // 3. Fetch any active paper-creator user docs that weren't in the targeted queries (e.g. legacy accounts missing lastActiveAt)
   const missingPaperUserIds = Object.keys(activityMap || {})
     .filter((uid) => uid && uid !== 'admin' && uid !== 'local-admin' && !collectedMap.has(uid))
     .slice(0, 60);
@@ -1258,7 +1304,7 @@ export const getActiveSubscriptionUsers = async (
             ]) as any;
             if (snap?.exists?.()) {
               const d = snap.data() as User;
-              if (d && d.email !== 'admin' && d.email !== 'admin@aplusexamgen.com') {
+              if (d && d.email !== 'admin' && d.email !== ADMIN_EMAIL) {
                 collectedMap.set(uid, { ...d, id: d.id || uid });
               }
             }
@@ -1267,7 +1313,7 @@ export const getActiveSubscriptionUsers = async (
               const cSnap = await getDocFromCache(doc(db, 'users', uid));
               if (cSnap.exists()) {
                 const d = cSnap.data() as User;
-                if (d && d.email !== 'admin' && d.email !== 'admin@aplusexamgen.com') {
+                if (d && d.email !== 'admin' && d.email !== ADMIN_EMAIL) {
                   collectedMap.set(uid, { ...d, id: d.id || uid });
                 }
               }
@@ -1278,25 +1324,11 @@ export const getActiveSubscriptionUsers = async (
     }
   }
 
-  let activeUsers = filterActive3MOrPaid(Array.from(collectedMap.values()), activityMap || {}, now);
-
-  // 4. Fallback: if targeted queries returned 0 (e.g., old accounts without indexed lastActiveAt), try full getAllUsers cache/fetch once and filter
-  if (activeUsers.length === 0) {
-    const allFallback = await getAllUsers(false);
-    if (allFallback.length > 0) {
-      activeUsers = filterActive3MOrPaid(allFallback, activityMap || {}, now);
-    }
-  }
-
-  if (activeUsers.length > 0) {
-    cachedActiveUsers3M = activeUsers;
-    lastActiveUsers3MFetchTime = Date.now();
-    writeActiveUsers3MCache(activeUsers);
-  } else if (cachedActiveUsers3M && cachedActiveUsers3M.length > 0) {
-    return { users: cachedActiveUsers3M, activityMap: activityMap || {} };
-  }
-
-  return { users: activeUsers, activityMap: activityMap || {} };
+  const activeUsers = filterActive3MOrPaid(Array.from(collectedMap.values()), activityMap || {}, now);
+  cachedActiveUsers3M = activeUsers;
+  lastActiveUsers3MFetchTime = Date.now();
+  writeActiveUsers3MCache(activeUsers);
+  return { users: activeUsers, totalDbSchools: activeUsers.length, activityMap: activityMap || {} };
 };
 
 export const patchCachedUser = (userId: string, patch: Partial<User>) => {
@@ -1347,18 +1379,12 @@ export const getAllUsers = async (forceRefresh: boolean = false): Promise<User[]
       const querySnapshot = await Promise.race([queryPromise, timeoutPromise]) as any;
 
       const users = normalizeAndSortUsersList(querySnapshot.docs);
-      if (users.length > 0) {
-        cachedUsers = users;
-        lastUsersFetchTime = Date.now();
-        cachedUserCount = users.length;
-        lastUserCountFetchTime = Date.now();
-        writeLocalUsersBackup(users);
-        return users;
-      }
-
-      // If live fetch returned empty (e.g., offline/throttled), fall back instead of wiping known users
-      const fallback = await getCachedUsersFromIndexedDB();
-      if (fallback.length > 0) return fallback;
+      cachedUsers = users;
+      lastUsersFetchTime = Date.now();
+      cachedUserCount = users.length;
+      lastUserCountFetchTime = Date.now();
+      writeLocalUsersBackup(users);
+      syncService.setExactSchoolCount(users.length);
       return users;
     };
 

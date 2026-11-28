@@ -12,7 +12,10 @@ import {
   getCorePhoneDigits,
   INACTIVE_SCHOOL_THRESHOLD_MS,
   autoCleanupInactiveSchools,
+  getEffectiveSchoolLastActiveAt,
+  isSchoolActiveWithin3Months,
 } from '../services/authService';
+import { syncService } from '../services/syncService';
 import { getRecentPaperActivityMap } from '../services/paperService';
 import {
   ArrowLeft,
@@ -126,9 +129,7 @@ export const TeachersDirectory: React.FC<TeachersDirectoryProps> = ({ user, onBa
         const now = Date.now();
         const autoDeleteIds: string[] = [];
         for (const u of cleanAll) {
-          const paperAt = activityMap?.[u.id] || 0;
-          const effectiveLastActive = Math.max(u.lastActiveAt || 0, u.createdAt || 0, paperAt);
-          if (effectiveLastActive > 0 && now - effectiveLastActive >= INACTIVE_SCHOOL_THRESHOLD_MS) {
+          if (!isSchoolActiveWithin3Months(u, activityMap || {}, now)) {
             autoDeleteIds.push(u.id);
           }
         }
@@ -148,12 +149,8 @@ export const TeachersDirectory: React.FC<TeachersDirectoryProps> = ({ user, onBa
       setRegisteredUsers(cleanAll);
       setRecentPaperMap(activityMap || {});
       setSelectedIds(new Set());
-      if (cleanAll.length > 0) {
-        setTotalUsersCount(cleanAll.length);
-      } else {
-        const count = await getUserCount(forceRefresh);
-        setTotalUsersCount(count);
-      }
+      setTotalUsersCount(cleanAll.length);
+      syncService.setExactSchoolCount(cleanAll.length);
     } catch (e) {
       console.error('Failed to load all schools:', e);
     } finally {
@@ -205,16 +202,12 @@ export const TeachersDirectory: React.FC<TeachersDirectoryProps> = ({ user, onBa
     return false;
   };
 
-  // Compute effective lastActiveAt and 3-month inactivity per school
+  // Compute effective lastActiveAt and 3-month inactivity per school (exact same rule as Paid Users Setup)
   const enrichedUsers = useMemo(() => {
     const now = Date.now();
     return registeredUsers.map((u) => {
-      const lastPaperAt = recentPaperMap[u.id] || 0;
-      const effectiveLastActiveAt = Math.max(u.lastActiveAt || 0, u.createdAt || 0, lastPaperAt);
-      const isInactive3Months =
-        effectiveLastActiveAt > 0
-          ? now - effectiveLastActiveAt >= INACTIVE_SCHOOL_THRESHOLD_MS
-          : false;
+      const effectiveLastActiveAt = getEffectiveSchoolLastActiveAt(u, recentPaperMap);
+      const isInactive3Months = !isSchoolActiveWithin3Months(u, recentPaperMap, now);
       return {
         user: u,
         effectiveLastActiveAt,
@@ -359,13 +352,17 @@ export const TeachersDirectory: React.FC<TeachersDirectoryProps> = ({ user, onBa
         setIsActionLoading(true);
         const success = await deleteUserPermanently(u.id);
         if (success) {
-          setRegisteredUsers((prev) => prev.filter((item) => item.id !== u.id));
+          setRegisteredUsers((prev) => {
+            const next = prev.filter((item) => item.id !== u.id);
+            setTotalUsersCount(next.length);
+            syncService.setExactSchoolCount(next.length);
+            return next;
+          });
           setSelectedIds((prev) => {
             const next = new Set(prev);
             next.delete(u.id);
             return next;
           });
-          setTotalUsersCount((prev) => Math.max(0, prev - 1));
           showToast('success', `Deleted "${u.name}" and all of their saved papers.`);
         } else {
           showToast('error', 'Failed to delete school account.');
@@ -388,13 +385,17 @@ export const TeachersDirectory: React.FC<TeachersDirectoryProps> = ({ user, onBa
         const { deletedUsers, deletedPapers } = await deleteUsersPermanentlyBulk(targetIds);
         if (deletedUsers > 0) {
           const idSet = new Set(targetIds);
-          setRegisteredUsers((prev) => prev.filter((item) => !idSet.has(item.id)));
+          setRegisteredUsers((prev) => {
+            const next = prev.filter((item) => !idSet.has(item.id));
+            setTotalUsersCount(next.length);
+            syncService.setExactSchoolCount(next.length);
+            return next;
+          });
           setSelectedIds((prev) => {
             const next = new Set(prev);
             targetIds.forEach((id) => next.delete(id));
             return next;
           });
-          setTotalUsersCount((prev) => Math.max(0, prev - deletedUsers));
           showToast(
             'success',
             `Deleted ${deletedUsers} school account${deletedUsers === 1 ? '' : 's'} and ${deletedPapers} saved paper${deletedPapers === 1 ? '' : 's'}.`
@@ -535,7 +536,7 @@ export const TeachersDirectory: React.FC<TeachersDirectoryProps> = ({ user, onBa
                   aria-label="Filter schools by activity status"
                   className="w-full bg-slate-50 border border-slate-300 text-[#0F172A] font-semibold text-sm pl-9 pr-8 py-2.5 rounded-xl focus:bg-white focus:border-[#C29B61] focus:ring-2 focus:ring-[#C29B61]/20 outline-none transition-all cursor-pointer"
                 >
-                  <option value="ALL">All Schools ({registeredUsers.length || totalUsersCount})</option>
+                  <option value="ALL">All Schools ({isLoading ? totalUsersCount : registeredUsers.length})</option>
                   <option value="INACTIVE">Inactive 3+ Months ({inactiveCount})</option>
                   <option value="ACTIVE">Active Schools ({activeCount})</option>
                 </select>
