@@ -450,8 +450,8 @@ const App: React.FC = () => {
           />
         )}
 
-        {/* Global Floating WhatsApp Support Button */}
-        <WhatsAppButton />
+        {/* Global Floating WhatsApp Support Button (for non-admin users) */}
+        {!isAdminUser(currentUser) && <WhatsAppButton />}
       </div>
     </ThemeProvider>
   );

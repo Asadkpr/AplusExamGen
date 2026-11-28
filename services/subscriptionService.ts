@@ -2,7 +2,7 @@ import { db } from '../firebaseConfig';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { User, UserSubscription, PaperUsageStats } from '../types';
 import { LOCAL_STORAGE_SESSION_KEY } from '../constants';
-import { executeAsAdmin, resetUserCache } from './authService';
+import { executeAsAdmin, patchCachedUser } from './authService';
 
 export const DEMO_DURATION_DAYS = 3;
 export const DEMO_DURATION_MS = DEMO_DURATION_DAYS * 24 * 60 * 60 * 1000;
@@ -356,7 +356,6 @@ export const updateUserSubscription = async (
   subscription: UserSubscription
 ): Promise<boolean> => {
   if (!userId || userId === 'local-admin') return false;
-  resetUserCache();
 
   const cleanSub: UserSubscription = JSON.parse(
     JSON.stringify({
@@ -386,6 +385,7 @@ export const updateUserSubscription = async (
         throw e;
       }
     }
+    patchCachedUser(userId, { subscription: cleanSub });
     syncLocalSessionIfCurrent(userId, { subscription: cleanSub });
     return true;
   } catch (err) {
@@ -402,7 +402,6 @@ export const resetUserPaperUsage = async (
   scope: 'daily' | 'monthly' | 'both'
 ): Promise<PaperUsageStats | null> => {
   if (!userId || userId === 'local-admin') return null;
-  resetUserCache();
 
   const todayKey = getTodayDateKey();
   const monthKey = getCurrentMonthKey();
@@ -446,6 +445,7 @@ export const resetUserPaperUsage = async (
         throw e;
       }
     }
+    patchCachedUser(userId, { paperUsage: result });
     syncLocalSessionIfCurrent(userId, { paperUsage: result });
     return result;
   } catch (err) {

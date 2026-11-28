@@ -1,6 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { User, SubscriptionPlanStatus, UserSubscription } from '../types';
-import { getAllUsers } from '../services/authService';
+import {
+  getAllUsers,
+  getCachedUsersSync,
+  getCachedUsersFromIndexedDB,
+  getCachedUserCountSync,
+  getUserCount,
+} from '../services/authService';
 import {
   evaluateUserAccess,
   updateUserSubscription,
@@ -57,8 +63,14 @@ const formatWhatsAppDirectLink = (phone?: string, userName?: string, schoolName?
 };
 
 export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ user, onBack }) => {
-  const [users, setUsers] = useState<User[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [users, setUsers] = useState<User[]>(() => {
+    const initial = getCachedUsersSync().filter((u) => !isAdminAccount(u));
+    initial.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    return initial;
+  });
+  const [fallbackTotalCount, setFallbackTotalCount] = useState<number>(() => getCachedUserCountSync() || 0);
+  const [visibleLimit, setVisibleLimit] = useState<number>(100);
+  const [isLoading, setIsLoading] = useState<boolean>(() => getCachedUsersSync().length === 0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
@@ -84,18 +96,39 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
     setTimeout(() => setToast(null), 4000);
   };
 
+  const applyUsersList = (list: User[]) => {
+    const nonAdminUsers = (list || []).filter((u) => u && !isAdminAccount(u));
+    nonAdminUsers.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    if (nonAdminUsers.length > 0) {
+      setUsers(nonAdminUsers);
+      setFallbackTotalCount(nonAdminUsers.length);
+      setIsLoading(false);
+    }
+    return nonAdminUsers.length;
+  };
+
   const loadUsers = async (forceRefresh: boolean = false) => {
     if (forceRefresh) setIsRefreshing(true);
-    else setIsLoading(true);
+    else if (users.length === 0) setIsLoading(true);
+
     try {
+      // 1. Instant local IndexedDB cache hydration (~15ms, 0 Firestore network reads)
+      if (!forceRefresh) {
+        const cachedList = await getCachedUsersFromIndexedDB();
+        applyUsersList(cachedList);
+      }
+
+      // 2. Live / Smart-cached fetch from Firestore (automatically falls back to cache on quota/timeout)
       const list = await getAllUsers(forceRefresh);
-      const nonAdminUsers = (list || []).filter((u) => !isAdminAccount(u));
-      // Sort newest registered or recently updated first
-      nonAdminUsers.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-      setUsers(nonAdminUsers);
+      const count = applyUsersList(list);
+
+      if (count === 0) {
+        const knownCount = await getUserCount(false).catch(() => 0);
+        if (knownCount > 0) setFallbackTotalCount(knownCount);
+      }
     } catch (err) {
       console.error('Failed to load users for Paid Users Setup:', err);
-      showToast('error', 'Failed to load registered users. Please try refreshing.');
+      showToast('error', 'Could not sync latest schools from server. Showing cached data.');
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
@@ -103,8 +136,16 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
   };
 
   useEffect(() => {
-    loadUsers(true);
+    loadUsers(false);
   }, []);
+
+  useEffect(() => {
+    if (searchQuery.trim() || statusFilter !== 'ALL') {
+      setVisibleLimit(Math.max(100, users.length));
+    } else {
+      setVisibleLimit(100);
+    }
+  }, [searchQuery, statusFilter, users.length]);
 
   const evaluatedUsers = useMemo(() => {
     return users.map((u) => ({
@@ -456,7 +497,7 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
         </div>
       </header>
 
-      <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6 flex-1">
+      <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 pb-24 space-y-6 flex-1">
         {/* Toast Banner */}
         {toast && (
           <div
@@ -555,7 +596,9 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
               </div>
               <div className="min-w-0">
                 <p className="text-xs text-[#64748B] font-medium truncate">Total Users</p>
-                <p className="text-xl font-extrabold text-[#0F172A] tabular-nums">{stats.total}</p>
+                <p className="text-xl font-extrabold text-[#0F172A] tabular-nums">
+                  {(stats.total > 0 ? stats.total : fallbackTotalCount).toLocaleString()}
+                </p>
               </div>
             </div>
           </div>
@@ -639,16 +682,33 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
           </div>
 
           {/* Users Table / Responsive Cards */}
-          {isLoading ? (
+          {isLoading && users.length === 0 ? (
             <div className="py-16 text-center text-sm text-[#64748B] font-medium">
               Loading registered schools &amp; subscription status...
             </div>
           ) : filteredUsers.length === 0 ? (
-            <div className="py-16 text-center space-y-2">
-              <p className="text-sm font-bold text-[#0F172A]">No matching users found</p>
-              <p className="text-xs text-[#64748B]">
-                Try clearing your search query or selecting a different status filter.
+            <div className="py-14 text-center space-y-3">
+              <p className="text-sm font-bold text-[#0F172A]">
+                {users.length === 0
+                  ? 'Registered schools could not be loaded right now'
+                  : 'No matching users found'}
               </p>
+              <p className="text-xs text-[#64748B] max-w-md mx-auto">
+                {users.length === 0
+                  ? 'Your Firebase daily read quota may be temporarily reached or the connection timed out. Click Retry below to sync again.'
+                  : 'Try clearing your search query or selecting a different status filter.'}
+              </p>
+              {users.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => loadUsers(true)}
+                  disabled={isRefreshing}
+                  className="px-4 py-2 rounded-lg bg-[#C29B61] hover:bg-[#B0894F] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw size={13} className={isRefreshing ? 'animate-spin' : ''} />
+                  <span>{isRefreshing ? 'Retrying...' : 'Retry Loading Schools'}</span>
+                </button>
+              )}
             </div>
           ) : (
             <div className="overflow-x-auto -mx-4 sm:mx-0">
@@ -664,7 +724,7 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F1F5F9] text-sm">
-                  {filteredUsers.map(({ user: u, evalData }) => {
+                  {filteredUsers.slice(0, visibleLimit).map(({ user: u, evalData }) => {
                     const waLink = formatWhatsAppDirectLink(
                       u.whatsapp || u.mobile || u.instituteProfile?.contactNumber,
                       u.name,
@@ -788,6 +848,18 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
                   })}
                 </tbody>
               </table>
+
+              {filteredUsers.length > visibleLimit && (
+                <div className="pt-4 pb-2 flex items-center justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((prev) => prev + 150)}
+                    className="px-4 py-2 rounded-xl bg-[#FBF9F5] hover:bg-[#F3ECE0] border border-[#E2D9C8] text-xs font-bold text-[#9E763B] transition-colors cursor-pointer"
+                  >
+                    Load More Schools ({filteredUsers.length - visibleLimit} remaining)
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </section>

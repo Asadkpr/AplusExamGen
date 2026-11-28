@@ -999,73 +999,143 @@ export const getUserCount = async (forceRefresh: boolean = false): Promise<numbe
   }
 };
 
+const normalizeAndSortUsersList = (docs: any[]): User[] => {
+  return docs
+    .map((d: any) => {
+      const data = (typeof d?.data === 'function' ? d.data() : d) as User;
+      if (!data) return null;
+      return {
+        ...data,
+        id: data.id || d?.id || ''
+      } as User;
+    })
+    .filter((u): u is User => Boolean(u && u.email !== 'admin' && u.email !== 'admin@aplusexamgen.com' && u.id !== 'local-admin'))
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+};
+
+const readLocalUsersBackup = (): User[] => {
+  try {
+    const stored = localStorage.getItem('aplus_all_users_backup');
+    if (stored) {
+      const parsed = JSON.parse(stored);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return normalizeAndSortUsersList(parsed);
+      }
+    }
+  } catch (_) {}
+  return [];
+};
+
+const writeLocalUsersBackup = (users: User[]) => {
+  if (!Array.isArray(users) || users.length === 0) return;
+  try {
+    localStorage.setItem('total_users_count', users.length.toString());
+    const lightUsers = users.map(u => {
+      if (u.instituteProfile?.logoUrl && u.instituteProfile.logoUrl.length > 500) {
+        const { logoUrl, ...restProfile } = u.instituteProfile;
+        return { ...u, instituteProfile: restProfile };
+      }
+      return u;
+    });
+    localStorage.setItem('aplus_all_users_backup', JSON.stringify(lightUsers));
+  } catch (_) {
+    // If localStorage is tight, store an even lighter subset (still keeping subscription & paperUsage)
+    try {
+      const ultraLight = users.map(u => ({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        mobile: u.mobile,
+        whatsapp: u.whatsapp,
+        createdAt: u.createdAt,
+        lastActiveAt: u.lastActiveAt,
+        isBlocked: u.isBlocked,
+        subscription: u.subscription,
+        paperUsage: u.paperUsage,
+        instituteProfile: u.instituteProfile
+          ? {
+              instituteName: u.instituteProfile.instituteName,
+              contactNumber: u.instituteProfile.contactNumber,
+              city: u.instituteProfile.city,
+            }
+          : undefined,
+      }));
+      localStorage.setItem('aplus_all_users_backup', JSON.stringify(ultraLight));
+    } catch (_) {}
+  }
+};
+
+export const getCachedUsersSync = (): User[] => {
+  if (cachedUsers && cachedUsers.length > 0) return cachedUsers;
+  const backup = readLocalUsersBackup();
+  if (backup.length > 0) {
+    cachedUsers = backup;
+    return backup;
+  }
+  return [];
+};
+
+export const getCachedUsersFromIndexedDB = async (): Promise<User[]> => {
+  try {
+    const cacheSnap = await getDocsFromCache(collection(db, "users"));
+    if (!cacheSnap.empty) {
+      const users = normalizeAndSortUsersList(cacheSnap.docs);
+      if (users.length > 0) {
+        if (!cachedUsers || users.length >= cachedUsers.length) {
+          cachedUsers = users;
+          cachedUserCount = users.length;
+          writeLocalUsersBackup(users);
+        }
+        return users;
+      }
+    }
+  } catch (_) {}
+  return getCachedUsersSync();
+};
+
+export const patchCachedUser = (userId: string, patch: Partial<User>) => {
+  if (!userId) return;
+  if (cachedUsers && cachedUsers.length > 0) {
+    cachedUsers = cachedUsers.map((u) => (u.id === userId ? { ...u, ...patch } : u));
+    writeLocalUsersBackup(cachedUsers);
+    return;
+  }
+  const backup = readLocalUsersBackup();
+  if (backup.length > 0) {
+    const updated = backup.map((u) => (u.id === userId ? { ...u, ...patch } : u));
+    cachedUsers = updated;
+    writeLocalUsersBackup(updated);
+  }
+};
+
 export const getAllUsers = async (forceRefresh: boolean = false): Promise<User[]> => {
   const now = Date.now();
   if (!forceRefresh && cachedUsers && cachedUsers.length > 0 && (now - lastUsersFetchTime < CACHE_DURATION)) {
     return cachedUsers;
   }
 
-  // Helper local backup reader
-  const getLocalBackup = (): User[] => {
-    try {
-      const stored = localStorage.getItem('aplus_all_users_backup');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch (_) {}
-    return [];
-  };
-
-  // Helper to persist lightweight backup to localStorage without hitting 5MB quota on base64 logos
-  const saveLocalBackup = (users: User[]) => {
-    try {
-      localStorage.setItem('total_users_count', users.length.toString());
-      const lightUsers = users.map(u => {
-        if (u.instituteProfile?.logoUrl && u.instituteProfile.logoUrl.length > 500) {
-          const { logoUrl, ...restProfile } = u.instituteProfile;
-          return { ...u, instituteProfile: restProfile };
-        }
-        return u;
-      });
-      localStorage.setItem('aplus_all_users_backup', JSON.stringify(lightUsers));
-    } catch (_) {}
-  };
-
-  const normalizeAndSortUsers = (docs: any[]): User[] => {
-    return docs
-      .map((d: any) => {
-        const data = (typeof d.data === 'function' ? d.data() : d) as User;
-        if (!data) return null;
-        return {
-          ...data,
-          id: data.id || d.id || ''
-        } as User;
-      })
-      .filter((u): u is User => Boolean(u && u.email !== 'admin' && u.email !== 'admin@aplusexamgen.com' && u.id !== 'local-admin'))
-      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-  };
-
   try {
     const fetchAll = async () => {
       const q = query(collection(db, "users"));
       const queryPromise = getDocs(q);
       const timeoutPromise = new Promise<never>((_, reject) => 
-        setTimeout(() => reject(new Error('Users fetch timeout/quota exceeded')), 20000)
+        setTimeout(() => reject(new Error('Users fetch timeout/quota exceeded')), 8000)
       );
       const querySnapshot = await Promise.race([queryPromise, timeoutPromise]) as any;
 
-      const users = normalizeAndSortUsers(querySnapshot.docs);
-      
-      // Update memory cache
-      cachedUsers = users;
-      lastUsersFetchTime = Date.now();
-      cachedUserCount = users.length;
-      lastUserCountFetchTime = Date.now();
-      
-      // Persist to local backup for offline/quota resiliency
-      saveLocalBackup(users);
+      const users = normalizeAndSortUsersList(querySnapshot.docs);
+      if (users.length > 0) {
+        cachedUsers = users;
+        lastUsersFetchTime = Date.now();
+        cachedUserCount = users.length;
+        lastUserCountFetchTime = Date.now();
+        writeLocalUsersBackup(users);
+        return users;
+      }
 
+      // If live fetch returned empty (e.g., offline/throttled), fall back instead of wiping known users
+      const fallback = await getCachedUsersFromIndexedDB();
+      if (fallback.length > 0) return fallback;
       return users;
     };
 
@@ -1078,22 +1148,16 @@ export const getAllUsers = async (forceRefresh: boolean = false): Promise<User[]
       throw e;
     }
   } catch (error: any) {
-    try {
-      const cacheSnap = await getDocsFromCache(collection(db, "users"));
-      if (!cacheSnap.empty) {
-        const users = normalizeAndSortUsers(cacheSnap.docs);
-        if (users.length > 0) {
-          cachedUsers = users;
-          lastUsersFetchTime = Date.now();
-          cachedUserCount = users.length;
-          saveLocalBackup(users);
-          return users;
-        }
-      }
-    } catch (_) {}
+    const idbUsers = await getCachedUsersFromIndexedDB();
+    if (idbUsers.length > 0) {
+      cachedUsers = idbUsers;
+      lastUsersFetchTime = Date.now();
+      cachedUserCount = idbUsers.length;
+      return idbUsers;
+    }
 
     if (cachedUsers && cachedUsers.length > 0) return cachedUsers;
-    const backup = getLocalBackup();
+    const backup = readLocalUsersBackup();
     if (backup.length > 0) {
       cachedUsers = backup;
       try {
