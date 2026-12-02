@@ -10,10 +10,11 @@ export default defineConfig({
   server: {
     host: '0.0.0.0',
     port: 3000,
-    allowedHosts: true
+    allowedHosts: true,
+    hmr: false
   },
   define: {
-    // Allows process.env.API_KEY to be accessed without crashing the browser
-    'process.env': 'process' in globalThis ? process.env : { API_KEY: undefined }
+    // Expose only API_KEY safely without serializing full server process.env into browser bundles
+    'process.env.API_KEY': JSON.stringify(process.env.GEMINI_API_KEY || process.env.API_KEY || '')
   }
 });

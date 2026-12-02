@@ -7,15 +7,21 @@ import {
   DEFAULT_PREDEFINED_TYPES,
   DEFAULT_ENGLISH_TYPES,
   DEFAULT_ENGLISH_MCQ_SUBTYPES,
-  getQuestionTypesForSubject,
-  getCachedQuestionTypesForSubjectSync,
+  getAdminSubjectTypes,
+  getAdminSubjectTypesSync,
+  extractCleanChapterTypes,
   registerQuestionTypes,
   deduplicateTypes
 } from '../services/questionTypeService';
+import {
+  is10thEnglishClass,
+  ENGLISH_10TH_ALLOWED_TYPES
+} from '../services/punjabEnglishBoardPatterns';
 import { useBackHandler, pushBackGuard } from '../services/backNavigationService';
 import { Button } from './Button';
 import { Input } from './Input';
 import { Select } from './Select';
+import { TimeDurationPicker } from './TimeDurationPicker';
 import { CLASSES, CARD_COLORS } from '../constants';
 import { 
   ArrowLeft, Plus, Trash2, Edit, Save, X, Layout, RefreshCw,
@@ -100,6 +106,218 @@ export const getSectionTagStyles = (type: string) => {
   }
 
   return 'bg-gray-500/10 text-theme-text-muted border-gray-500/30';
+};
+
+export interface SectionTypeBorderStyle {
+  boxBorder: string;
+  subPartsWrapper: string;
+  subPartRow: string;
+  typeSelect: string;
+}
+
+const SECTION_BORDER_PALETTE: Record<string, SectionTypeBorderStyle> = {
+  blue: {
+    boxBorder: 'border-2 border-blue-600 border-l-[5px] border-l-blue-700 bg-blue-200 hover:border-blue-700 text-slate-900',
+    subPartsWrapper: 'border-2 border-blue-500 bg-blue-100 text-slate-900',
+    subPartRow: 'border border-blue-600 border-l-4 border-l-blue-700 bg-blue-200 text-slate-900',
+    typeSelect: 'border-blue-800 bg-blue-700 text-white focus:border-blue-900',
+  },
+  emerald: {
+    boxBorder: 'border-2 border-emerald-600 border-l-[5px] border-l-emerald-700 bg-emerald-200 hover:border-emerald-700 text-slate-900',
+    subPartsWrapper: 'border-2 border-emerald-500 bg-emerald-100 text-slate-900',
+    subPartRow: 'border border-emerald-600 border-l-4 border-l-emerald-700 bg-emerald-200 text-slate-900',
+    typeSelect: 'border-emerald-800 bg-emerald-700 text-white focus:border-emerald-900',
+  },
+  purple: {
+    boxBorder: 'border-2 border-purple-600 border-l-[5px] border-l-purple-700 bg-purple-200 hover:border-purple-700 text-slate-900',
+    subPartsWrapper: 'border-2 border-purple-500 bg-purple-100 text-slate-900',
+    subPartRow: 'border border-purple-600 border-l-4 border-l-purple-700 bg-purple-200 text-slate-900',
+    typeSelect: 'border-purple-800 bg-purple-700 text-white focus:border-purple-900',
+  },
+  orange: {
+    boxBorder: 'border-2 border-orange-600 border-l-[5px] border-l-orange-700 bg-orange-200 hover:border-orange-700 text-slate-900',
+    subPartsWrapper: 'border-2 border-orange-500 bg-orange-100 text-slate-900',
+    subPartRow: 'border border-orange-600 border-l-4 border-l-orange-700 bg-orange-200 text-slate-900',
+    typeSelect: 'border-orange-800 bg-orange-700 text-white focus:border-orange-900',
+  },
+  cyan: {
+    boxBorder: 'border-2 border-cyan-600 border-l-[5px] border-l-cyan-700 bg-cyan-200 hover:border-cyan-700 text-slate-900',
+    subPartsWrapper: 'border-2 border-cyan-500 bg-cyan-100 text-slate-900',
+    subPartRow: 'border border-cyan-600 border-l-4 border-l-cyan-700 bg-cyan-200 text-slate-900',
+    typeSelect: 'border-cyan-800 bg-cyan-700 text-white focus:border-cyan-900',
+  },
+  teal: {
+    boxBorder: 'border-2 border-teal-600 border-l-[5px] border-l-teal-700 bg-teal-200 hover:border-teal-700 text-slate-900',
+    subPartsWrapper: 'border-2 border-teal-500 bg-teal-100 text-slate-900',
+    subPartRow: 'border border-teal-600 border-l-4 border-l-teal-700 bg-teal-200 text-slate-900',
+    typeSelect: 'border-teal-800 bg-teal-700 text-white focus:border-teal-900',
+  },
+  indigo: {
+    boxBorder: 'border-2 border-indigo-600 border-l-[5px] border-l-indigo-700 bg-indigo-200 hover:border-indigo-700 text-slate-900',
+    subPartsWrapper: 'border-2 border-indigo-500 bg-indigo-100 text-slate-900',
+    subPartRow: 'border border-indigo-600 border-l-4 border-l-indigo-700 bg-indigo-200 text-slate-900',
+    typeSelect: 'border-indigo-800 bg-indigo-700 text-white focus:border-indigo-900',
+  },
+  rose: {
+    boxBorder: 'border-2 border-rose-600 border-l-[5px] border-l-rose-700 bg-rose-200 hover:border-rose-700 text-slate-900',
+    subPartsWrapper: 'border-2 border-rose-500 bg-rose-100 text-slate-900',
+    subPartRow: 'border border-rose-600 border-l-4 border-l-rose-700 bg-rose-200 text-slate-900',
+    typeSelect: 'border-rose-800 bg-rose-700 text-white focus:border-rose-900',
+  },
+  pink: {
+    boxBorder: 'border-2 border-pink-600 border-l-[5px] border-l-pink-700 bg-pink-200 hover:border-pink-700 text-slate-900',
+    subPartsWrapper: 'border-2 border-pink-500 bg-pink-100 text-slate-900',
+    subPartRow: 'border border-pink-600 border-l-4 border-l-pink-700 bg-pink-200 text-slate-900',
+    typeSelect: 'border-pink-800 bg-pink-700 text-white focus:border-pink-900',
+  },
+  sky: {
+    boxBorder: 'border-2 border-sky-600 border-l-[5px] border-l-sky-700 bg-sky-200 hover:border-sky-700 text-slate-900',
+    subPartsWrapper: 'border-2 border-sky-500 bg-sky-100 text-slate-900',
+    subPartRow: 'border border-sky-600 border-l-4 border-l-sky-700 bg-sky-200 text-slate-900',
+    typeSelect: 'border-sky-800 bg-sky-700 text-white focus:border-sky-900',
+  },
+  amber: {
+    boxBorder: 'border-2 border-amber-600 border-l-[5px] border-l-amber-700 bg-amber-200 hover:border-amber-700 text-slate-900',
+    subPartsWrapper: 'border-2 border-amber-500 bg-amber-100 text-slate-900',
+    subPartRow: 'border border-amber-600 border-l-4 border-l-amber-700 bg-amber-200 text-slate-900',
+    typeSelect: 'border-amber-800 bg-amber-700 text-white focus:border-amber-900',
+  },
+  fuchsia: {
+    boxBorder: 'border-2 border-fuchsia-600 border-l-[5px] border-l-fuchsia-700 bg-fuchsia-200 hover:border-fuchsia-700 text-slate-900',
+    subPartsWrapper: 'border-2 border-fuchsia-500 bg-fuchsia-100 text-slate-900',
+    subPartRow: 'border border-fuchsia-600 border-l-4 border-l-fuchsia-700 bg-fuchsia-200 text-slate-900',
+    typeSelect: 'border-fuchsia-800 bg-fuchsia-700 text-white focus:border-fuchsia-900',
+  },
+  lime: {
+    boxBorder: 'border-2 border-lime-700 border-l-[5px] border-l-lime-800 bg-lime-200 hover:border-lime-800 text-slate-900',
+    subPartsWrapper: 'border-2 border-lime-600 bg-lime-100 text-slate-900',
+    subPartRow: 'border border-lime-700 border-l-4 border-l-lime-800 bg-lime-200 text-slate-900',
+    typeSelect: 'border-lime-900 bg-lime-800 text-white focus:border-lime-950',
+  },
+};
+
+const FALLBACK_BORDER_KEYS = ['cyan', 'teal', 'indigo', 'rose', 'orange', 'fuchsia', 'sky', 'amber', 'lime', 'pink'];
+
+export const getSectionBoxBorderStyles = (type: string): SectionTypeBorderStyle => {
+  const raw = (type || '').trim();
+  const upper = raw.toUpperCase();
+
+  // 1. MCQs / Objective -> Blue
+  if (
+    upper === 'MCQ' ||
+    upper === 'MCQS' ||
+    upper.includes('MULTIPLE CHOICE') ||
+    upper.includes('OBJECTIVE') ||
+    raw.includes('معروضی') ||
+    raw.includes('کثیر')
+  ) {
+    return SECTION_BORDER_PALETTE.blue;
+  }
+
+  // 2. Short Questions -> Emerald (Green)
+  if (upper.includes('SHORT') || raw.includes('مختصر')) {
+    return SECTION_BORDER_PALETTE.emerald;
+  }
+
+  // 3. Long / Detailed / Theory -> Purple
+  if (upper.includes('LONG') || upper.includes('THEORY') || raw.includes('تفصیلی') || raw.includes('انشائیہ')) {
+    return SECTION_BORDER_PALETTE.purple;
+  }
+
+  // 4. Numerical / Problem / Theorem / Proof -> Orange
+  if (
+    upper.includes('NUMERICAL') ||
+    upper.includes('PROBLEM') ||
+    upper.includes('CALC') ||
+    upper.includes('THEOREM') ||
+    upper.includes('PROOF') ||
+    raw.includes('حسابی') ||
+    raw.includes('عددی') ||
+    raw.includes('مسئلہ')
+  ) {
+    return SECTION_BORDER_PALETTE.orange;
+  }
+
+  // 5a. UrduTranslation / Translate passage to English -> Sky (distinct from English-to-Urdu Translation Cyan)
+  if (upper.includes('URDUTRANSLAT') || upper.includes('URDU TRANSLAT') || upper.includes('TO ENGLISH')) {
+    return SECTION_BORDER_PALETTE.sky;
+  }
+
+  // 5b. Translation / Ayat / Hadith -> Cyan
+  if (upper.includes('TRANSLAT') || raw.includes('ترجمہ') || raw.includes('آیت') || raw.includes('حدیث')) {
+    return SECTION_BORDER_PALETTE.cyan;
+  }
+
+  // 6. Summary / Spelling / Central Idea -> Teal
+  if (upper.includes('SUMMARY') || upper.includes('SPELLING') || raw.includes('خلاصہ') || raw.includes('مرکزی خیال')) {
+    return SECTION_BORDER_PALETTE.teal;
+  }
+
+  // 7. Paraphrase / Stanza / Tashreeh / Siyyaq-o-Sabaq -> Indigo
+  if (
+    upper.includes('PARAPHRASE') ||
+    upper.includes('STANZA') ||
+    raw.includes('تشریح') ||
+    raw.includes('اشعار') ||
+    raw.includes('سیاق')
+  ) {
+    return SECTION_BORDER_PALETTE.indigo;
+  }
+
+  // 8. Essay / Mazmoon -> Rose
+  if (upper.includes('ESSAY') || raw.includes('مضمون')) {
+    return SECTION_BORDER_PALETTE.rose;
+  }
+
+  // 9. Letter / Application / Story / Dialogue / Paragraph -> Pink
+  if (
+    ['LETTER', 'APPLICATION', 'STORY', 'DIALOGUE', 'PARAGRAPH'].some(t => upper.includes(t)) ||
+    ['خط', 'درخواست', 'کہانی', 'مکالمہ', 'آپ بیتی', 'روداد'].some(t => raw.includes(t))
+  ) {
+    return SECTION_BORDER_PALETTE.pink;
+  }
+
+  // 10. Passage / Comprehension / Talkhees -> Sky
+  if (
+    upper.includes('PASSAGE') ||
+    upper.includes('COMPREHENSION') ||
+    raw.includes('تلخیص') ||
+    raw.includes('عبارت')
+  ) {
+    return SECTION_BORDER_PALETTE.sky;
+  }
+
+  // 11. Idioms / Pair of Words / Sentences / Meaning / Alternate -> Amber
+  if (
+    ['IDIOMS', 'IDIOM', 'PAIR', 'SENTENCE', 'ALTERNATE', 'MEANING', 'SYNONYM'].some(t => upper.includes(t)) ||
+    ['محاورات', 'ضرب الامثال', 'جملے'].some(t => raw.includes(t))
+  ) {
+    return SECTION_BORDER_PALETTE.amber;
+  }
+
+  // 12. Voice / Direct-Indirect / Punctuation / Grammar -> Fuchsia
+  if (
+    ['VOICE', 'PUNCTUATION', 'GRAMMAR', 'DIRECT', 'INDIRECT', 'NARRATION'].some(t => upper.includes(t)) ||
+    raw.includes('قواعد')
+  ) {
+    return SECTION_BORDER_PALETTE.fuchsia;
+  }
+
+  // 13. Verb / Fill in the blanks / True-False / Matching -> Lime
+  if (
+    ['VERB', 'BLANK', 'TRUE', 'FALSE', 'MATCH', 'COLUMN'].some(t => upper.includes(t)) ||
+    ['خالی جگہ', 'درست غلط', 'کالم'].some(t => raw.includes(t))
+  ) {
+    return SECTION_BORDER_PALETTE.lime;
+  }
+
+  // Deterministic vibrant color for any other custom type
+  let hash = 0;
+  for (let i = 0; i < upper.length; i++) {
+    hash = (hash * 31 + upper.charCodeAt(i)) >>> 0;
+  }
+  const key = FALLBACK_BORDER_KEYS[hash % FALLBACK_BORDER_KEYS.length];
+  return SECTION_BORDER_PALETTE[key];
 };
 
 export const getAutoTitle = (type: string, count: number, marks: number, index: number, isEnglish?: boolean): string | null => {
@@ -223,6 +441,9 @@ export const sortSectionsByStandardSequence = (
 
   return indexed.map((item, newIdx) => {
     const sec = item.s;
+    if (sec.fixedHeading) {
+      return sec;
+    }
     let nextTitle = sec.title || '';
     let nextTitleUrdu = sec.titleUrdu || '';
 
@@ -255,14 +476,21 @@ export const sortSectionsByStandardSequence = (
 
 export const TYPE_TITLE_MAPPING: Record<string, string[]> = {
   'MCQ': ['Attempt all. Circle the correct answer', 'Choose the correct option', 'Circle the Correct Answer', 'Objective Part'],
+  'Verb': ['Choose the correct form of verb and fill up the bubbles.'],
+  'Spelling': ['Choose the word with correct spellings and fill up the bubbles.'],
+  'Meaning': ['Choose the correct meanings of the underlined words and fill up the bubbles.'],
+  'Grammar': ['Choose the correct option according to grammar and fill up the bubbles.'],
   'Short': ['Write short answers to any (?) questions.', 'Section I: Short Answers', 'Answer any (?) questions.'],
   'Long': ['Detailed Answers', 'Attempt any (?) questions.', 'Section II: Descriptive'],
   'Numerical': ['Solve the numericals', 'Mathematical Problems', 'Solve problems'],
   'Translate': ['Translate into Urdu', 'Urdu Translation', 'Translation (Eng to Urdu)'],
+  'Translation': ['Translate the following paragraph into Urdu.', 'Translate into Urdu', 'Translation (Eng to Urdu)'],
   'Summary': ['Write a Summary of the poem.', 'Summary of the poem', 'Write the Summary'],
   'Paraphrase': ['Paraphrase the following lines.', 'Paraphrase', 'Lines Paraphrasing'],
   'Idioms': ['Use Idioms in sentences', 'Idiomatic Expressions', 'English Idioms'],
   'Essay': ['Write an Essay on...', 'Descriptive Essay', 'English Essay'],
+  'Paragraph': ['Write a paragraph of 100-150 words on any ONE of the following topics.', 'Paragraph Writing'],
+  'Narration': ['Change any (?) of the following sentences into indirect form.', 'Direct and Indirect Narration'],
   'Passage': ['Read the passage and answer...', 'Comprehension Passage', 'Unseen Passage'],
   'Sentences': ['Make sentences using...', 'Sentence Making', 'Vocabulary Use'],
   'Alternate': ['Alternate question for...', 'Supplementary Question', 'Alternative Choice'],
@@ -273,8 +501,10 @@ export const TYPE_TITLE_MAPPING: Record<string, string[]> = {
   'Dialogue': ['Write a Dialogue between...', 'Dialogue Writing', 'Dialogue between two people'],
   'Punctuation': ['Punctuate the following lines', 'Sentence Punctuation', 'Correct Punctuation'],
   'Pair of words': ['Use Pairs of Words in sentences', 'Pairs of Words', 'Vocabulary Check'],
+  'Pair of Words': ['Use any (?) of the following pairs of words in your own sentences.', 'Pairs of Words', 'Vocabulary Check'],
   'Translate passage In urdu': ['Translate into Urdu', 'Urdu Translation', 'Translation (Eng to Urdu)'],
   'Translate passage to English': ['Translate into English', 'English Translation', 'Translation (Urdu to Eng)'],
+  'UrduTranslation': ['Translate the following paragraph into English.', 'Translate into English', 'Translation (Urdu to Eng)'],
   'تشریح اشعار': ['اشعار کی تشریح کریں', 'حصہ نظم: تشریح', 'اشعار کا خلاصہ'],
   'سیاق و سباق کے حوالے سے تشریح': ['سیاق و سباق کے ساتھ تشریح', 'عبارت کی تشریح', 'نثر پاروں کی تشریح'],
   'سبق کا خلاصہ': ['سبق کا خلاصہ لکھیں', 'خلاصہ نویسی', 'سبق کا خلاصہ'],
@@ -477,26 +707,65 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
 
   useEffect(() => {
     const activeSubject = editingPattern?.subject || selectedSubject;
+    const activeClass = editingPattern?.classLevel || formData.classLevel || selectedClass;
+    const is10thEng = is10thEnglishClass(activeClass, activeSubject);
+    const patternTypes = editingPattern
+      ? deduplicateTypes([
+          ...editingPattern.sections.map(s => s.type),
+          ...editingPattern.sections.flatMap(s => (s.subParts || []).map(p => p.type || ''))
+        ])
+      : [];
+
     if (view === 'CREATE' && formData.classLevel && activeSubject) {
-      setDynamicSubjectTypes(getCachedQuestionTypesForSubjectSync(activeSubject));
+      if (is10thEng) {
+        setDynamicSubjectTypes([...ENGLISH_10TH_ALLOWED_TYPES]);
+        let cancelled = false;
+        getChapters(activeSubject, formData.classLevel, false, true)
+          .then(chapters => {
+            if (!cancelled) setAvailableChapters(chapters);
+          })
+          .catch(() => {});
+        return () => {
+          cancelled = true;
+        };
+      }
+
+      setDynamicSubjectTypes(getAdminSubjectTypesSync(activeSubject, patternTypes));
+      let cancelled = false;
       const fetchChaptersAndTypes = async () => {
         const [chapters, storedTypes] = await Promise.all([
           getChapters(activeSubject, formData.classLevel, false, true),
-          getQuestionTypesForSubject(activeSubject, true)
+          getAdminSubjectTypes(activeSubject, true, patternTypes)
         ]);
+        if (cancelled) return;
         setAvailableChapters(chapters);
-        const chapterTypes = chapters.flatMap(ch => ch.availableQuestionTypes || []);
-        const merged = await getQuestionTypesForSubject(activeSubject, false, chapterTypes);
-        setDynamicSubjectTypes(merged.length > 0 ? merged : storedTypes);
+        const chapterTypes = extractCleanChapterTypes(chapters, activeSubject);
+        const merged = await getAdminSubjectTypes(activeSubject, false, [...chapterTypes, ...patternTypes]);
+        if (!cancelled) {
+          setDynamicSubjectTypes(merged.length > 0 ? merged : storedTypes);
+        }
       };
       fetchChaptersAndTypes();
+      return () => {
+        cancelled = true;
+      };
     } else if (activeSubject) {
-      setDynamicSubjectTypes(getCachedQuestionTypesForSubjectSync(activeSubject));
-      getQuestionTypesForSubject(activeSubject, false)
-        .then(types => setDynamicSubjectTypes(types))
+      if (is10thEng) {
+        setDynamicSubjectTypes([...ENGLISH_10TH_ALLOWED_TYPES]);
+        return;
+      }
+      setDynamicSubjectTypes(getAdminSubjectTypesSync(activeSubject, patternTypes));
+      let cancelled = false;
+      getAdminSubjectTypes(activeSubject, true, patternTypes)
+        .then(types => {
+          if (!cancelled) setDynamicSubjectTypes(types);
+        })
         .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
     }
-  }, [view, formData.classLevel, selectedSubject, editingPattern?.subject]);
+  }, [view, formData.classLevel, selectedClass, selectedSubject, editingPattern]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -536,21 +805,46 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
 
   const handleEditPattern = (pattern: PaperPattern) => {
     setEditingPattern(pattern);
+    const patternClass = pattern.classLevel || selectedClass;
+    const patternSubject = pattern.subject || selectedSubject;
+    const is10thEng = is10thEnglishClass(patternClass, patternSubject);
     setFormData({ 
       name: pattern.name, 
       description: '', 
-      classLevel: pattern.classLevel || selectedClass,
+      classLevel: patternClass,
       selectedSubjects: [],
       timeAllowed: pattern.timeAllowed || '2:00 Hours'
     });
-    setSections(JSON.parse(JSON.stringify(pattern.sections)));
+
+    const normalize10thType = (rawType: string): string => {
+      const lower = (rawType || '').trim().toLowerCase();
+      if (lower === 'translate') return 'Translation';
+      if (lower === 'voice') return 'Narration';
+      if (lower === 'pair of words' || lower === 'pairs of words') return 'Pair of Words';
+      if (lower === 'translate passage to english' || lower === 'urdu translation' || lower === 'urdutranslation') return 'UrduTranslation';
+      const exact = ENGLISH_10TH_ALLOWED_TYPES.find(t => t.toLowerCase() === lower);
+      return exact || rawType;
+    };
+
+    const clonedSections: PaperPatternSection[] = JSON.parse(JSON.stringify(pattern.sections));
+    const normalizedSections = is10thEng
+      ? clonedSections.map(s => ({
+          ...s,
+          type: s.type.toUpperCase() === 'MCQ' ? 'MCQ' : normalize10thType(s.type),
+          subParts: s.subParts?.map(p => ({
+            ...p,
+            type: p.type ? normalize10thType(p.type) : p.type
+          }))
+        }))
+      : clonedSections;
+    setSections(normalizedSections);
     
-    const currentSubject = (pattern.subject || selectedSubject).toLowerCase();
+    const currentSubject = patternSubject.toLowerCase();
     const isEnglishSubject = currentSubject === 'english';
 
     const modes: Record<string, boolean> = {};
     const expanded: Record<string, boolean> = {};
-    pattern.sections.forEach((s, index) => {
+    normalizedSections.forEach((s, index) => {
       const autoTitle = getAutoTitle(s.type, s.attemptCount, s.marksPerQuestion, index, isEnglishSubject);
       if (s.title && s.title !== autoTitle) {
         modes[s.id] = true;
@@ -568,9 +862,15 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
 
   const handleAddSection = () => {
     const sectionId = generateId();
-    const type = 'MCQ';
+    const activeSubjectName = editingPattern?.subject || selectedSubject;
+    const activeClassName = editingPattern?.classLevel || formData.classLevel || selectedClass;
+    const is10thEng = is10thEnglishClass(activeClassName, activeSubjectName);
+    const unused10thType = is10thEng
+      ? ENGLISH_10TH_ALLOWED_TYPES.find(t => !sections.some(sec => sec.type.toLowerCase() === t.toLowerCase()))
+      : null;
+    const type = is10thEng ? (unused10thType || ENGLISH_10TH_ALLOWED_TYPES[0]) : 'MCQ';
     const index = sections.length;
-    const currentSubject = (editingPattern?.subject || selectedSubject).toLowerCase();
+    const currentSubject = activeSubjectName.toLowerCase();
     const isEnglishSubject = currentSubject === 'english';
     const autoTitle = getAutoTitle(type, 10, 1, index, isEnglishSubject);
     const autoUrduTitle = getAutoUrduTitle(type, 10, 1, index);
@@ -634,6 +934,18 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
            nextSection.questionCount = 1;
            nextSection.attemptCount = 1;
            nextSection.marksPerQuestion = 5;
+           setExpandedSectionParts(prev => ({ ...prev, [id]: true }));
+        }
+
+        // 🔹 AUTO-DETECT ESSAY TYPE FOR 10TH ENGLISH (Essay OR Paragraph)
+        if (field === 'type' && isEnglishSubject && value === 'Essay' && is10thEnglishClass(editingPattern?.classLevel || formData.classLevel || selectedClass, editingPattern?.subject || selectedSubject)) {
+           nextSection.subParts = [
+             { id: generateId(), label: 'Write an essay of 150-200 words on any ONE (1) of the following topics.', marks: 15, type: 'Essay', specificChapters: [], questionCount: 3, attemptCount: 1 },
+             { id: generateId(), label: 'Write a paragraph of 100-150 words on any ONE (1) of the following topics.', marks: 15, type: 'Paragraph', specificChapters: [], questionCount: 3, attemptCount: 1, isAlternative: true }
+           ];
+           nextSection.questionCount = 1;
+           nextSection.attemptCount = 1;
+           nextSection.marksPerQuestion = 15;
            setExpandedSectionParts(prev => ({ ...prev, [id]: true }));
         }
 
@@ -1047,7 +1359,7 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
     const classSubjects = (formData.classLevel ? (subjectsMap[formData.classLevel] || []) : [])
       .filter(s => s !== (editingPattern?.subject || selectedSubject));
     const currentSubject = (editingPattern?.subject || selectedSubject).toLowerCase();
-    const isEnglishSubject = currentSubject === 'english';
+    const isEnglishSubject = currentSubject.includes('english');
 
     return (
       <div className="animate-fadeIn max-w-5xl mx-auto pb-20">
@@ -1079,12 +1391,10 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
               </div>
 
               <div className="col-span-1">
-                <Input 
-                  label="Paper Time" 
-                  value={formData.timeAllowed} 
-                  onChange={e => setFormData({...formData, timeAllowed: e.target.value})} 
-                  placeholder="e.g. 2:00 Hours" 
-                  icon={<Clock size={18} className="text-gold-500" />}
+                <TimeDurationPicker
+                  label="Paper Time"
+                  value={formData.timeAllowed}
+                  onChange={nextTime => setFormData({ ...formData, timeAllowed: nextTime })}
                 />
               </div>
 
@@ -1178,18 +1488,30 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
            
            <div className="space-y-4 mb-8">
                {sections.map((s, idx) => {
-                 const typesToRender = dynamicSubjectTypes.length > 0
-                   ? dynamicSubjectTypes
-                   : (isEnglishSubject ? ENGLISH_SPECIFIC_TYPES : PREDEFINED_TYPES);
-                 const matchedTypeOption = typesToRender.find(
-                   t => t.toLowerCase() === (s.type || '').trim().toLowerCase()
-                 );
-                 const isCustomType = !matchedTypeOption;
-                 const isCustomTitleMode = customTitleModes[s.id] || isCustomType;
-                 const rawSuggestions = TYPE_TITLE_MAPPING[s.type] || TYPE_TITLE_MAPPING[matchedTypeOption || ''] || [];
-                 const isExpanded = expandedSectionParts[s.id];
-                 const isEnglish = (editingPattern?.subject || selectedSubject).toLowerCase() === 'english';
-                 const isMCQ = s.type.toUpperCase() === 'MCQ';
+                  const is10thEnglish = is10thEnglishClass(
+                    editingPattern?.classLevel || formData.classLevel || selectedClass,
+                    editingPattern?.subject || selectedSubject
+                  );
+                  const typesToRender = is10thEnglish
+                    ? deduplicateTypes([
+                        ...(s.type && s.type.toUpperCase() === 'MCQ' ? ['MCQ'] : []),
+                        ...ENGLISH_10TH_ALLOWED_TYPES
+                      ])
+                    : deduplicateTypes([
+                        ...(dynamicSubjectTypes.length > 0
+                          ? dynamicSubjectTypes
+                          : (isEnglishSubject ? ENGLISH_SPECIFIC_TYPES : PREDEFINED_TYPES)),
+                        ...(s.type ? [s.type] : [])
+                      ]);
+                  const matchedTypeOption = typesToRender.find(
+                    t => t.toLowerCase() === (s.type || '').trim().toLowerCase()
+                  );
+                  const isCustomType = !matchedTypeOption;
+                  const isCustomTitleMode = customTitleModes[s.id] || isCustomType;
+                  const rawSuggestions = TYPE_TITLE_MAPPING[s.type] || TYPE_TITLE_MAPPING[matchedTypeOption || ''] || [];
+                  const isExpanded = expandedSectionParts[s.id];
+                  const isEnglish = (editingPattern?.subject || selectedSubject).toLowerCase().includes('english');
+                  const isMCQ = s.type.toUpperCase() === 'MCQ';
 
                  const suggestions = rawSuggestions.map(rs => {
                    const isUrduType = isUrdu(s.type);
@@ -1205,48 +1527,50 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
                    return `Q${idx + 1}. ${clean}`;
                  });
 
-                 return (
-                   <div key={s.id} className="space-y-2">
-                     <div className="bg-gray-900/50 border border-gray-700 p-3 rounded-xl grid grid-cols-12 gap-2 items-center hover:border-gold-500/50 transition-colors">
-                        {isEnglishSubject && (
-                          <div className="col-span-1">
-                            <select 
-                              value={s.heading || 'None'} 
-                              onChange={e => handleUpdateSection(s.id, 'heading', e.target.value)} 
-                              className="w-full bg-gray-800 text-theme-text-main text-[10px] p-2 rounded-lg border border-gray-700 outline-none"
-                            >
-                              {SECTION_HEADINGS.map(h => (
-                                <option key={h} value={h} className="bg-gray-800">{h}</option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
+                  const sectionBorderStyle = getSectionBoxBorderStyles(s.type);
 
-                        <div className={isEnglishSubject ? "col-span-1" : "col-span-1"}>
-                          {isCustomType ? (
-                            <div className="flex gap-1">
-                              <input 
-                                value={s.type} 
-                                onChange={e => handleUpdateSection(s.id, 'type', e.target.value)} 
-                                className="w-full bg-gray-800 text-theme-text-main text-[10px] p-2 rounded-lg border border-gold-500/50 outline-none font-urdu" 
-                                placeholder="Type..."
-                                autoFocus 
-                              />
-                              <button onClick={() => handleUpdateSection(s.id, 'type', 'MCQ')} className="p-2 text-gold-500 hover:text-theme-text-main" title="Reset to list"><X size={14} /></button>
-                            </div>
-                          ) : (
-                            <select 
-                              value={matchedTypeOption || s.type} 
-                              onChange={e => handleUpdateSection(s.id, 'type', e.target.value === 'OTHER' ? '' : e.target.value)} 
-                              className={`w-full bg-gray-800 text-theme-text-main text-[10px] p-2 rounded-lg border border-gray-700 outline-none ${isUrdu(s.type) ? 'font-urdu' : ''}`}
-                            >
-                              {typesToRender.map(t => (
-                                <option key={t} value={t} className={`bg-gray-800 ${isUrdu(t) ? 'font-urdu' : ''}`}>{t}</option>
-                              ))}
-                              <option value="OTHER" className="bg-gray-800">Other...</option>
-                            </select>
-                          )}
-                        </div>
+                  return (
+                    <div key={s.id} className="space-y-2">
+                      <div className={`${sectionBorderStyle.boxBorder} p-3 rounded-xl grid grid-cols-12 gap-2 items-center transition-colors shadow-sm`}>
+                         {isEnglishSubject && (
+                           <div className="col-span-1">
+                             <select 
+                               value={s.heading || 'None'} 
+                               onChange={e => handleUpdateSection(s.id, 'heading', e.target.value)} 
+                               className="w-full bg-gray-800 text-theme-text-main text-[10px] p-2 rounded-lg border border-gray-700 outline-none"
+                             >
+                               {SECTION_HEADINGS.map(h => (
+                                 <option key={h} value={h} className="bg-gray-800">{h}</option>
+                               ))}
+                             </select>
+                           </div>
+                         )}
+
+                         <div className={isEnglishSubject ? "col-span-1" : "col-span-1"}>
+                           {isCustomType ? (
+                             <div className="flex gap-1">
+                               <input 
+                                 value={s.type} 
+                                 onChange={e => handleUpdateSection(s.id, 'type', e.target.value)} 
+                                 className={`w-full text-[10px] p-2 rounded-lg border outline-none font-bold font-urdu ${sectionBorderStyle.typeSelect}`}
+                                 placeholder="Type..."
+                                 autoFocus 
+                               />
+                               <button onClick={() => handleUpdateSection(s.id, 'type', is10thEnglish ? ENGLISH_10TH_ALLOWED_TYPES[0] : 'MCQ')} className="p-2 text-gold-500 hover:text-theme-text-main" title="Reset to list"><X size={14} /></button>
+                             </div>
+                           ) : (
+                             <select 
+                               value={matchedTypeOption || s.type} 
+                               onChange={e => handleUpdateSection(s.id, 'type', e.target.value === 'OTHER' ? '' : e.target.value)} 
+                               className={`w-full text-[10px] p-2 rounded-lg border outline-none font-bold cursor-pointer ${sectionBorderStyle.typeSelect} ${isUrdu(s.type) ? 'font-urdu' : ''}`}
+                             >
+                               {typesToRender.map(t => (
+                                 <option key={t} value={t} className={`bg-gray-800 text-theme-text-main ${isUrdu(t) ? 'font-urdu' : ''}`}>{t}</option>
+                               ))}
+                               {!is10thEnglish && <option value="OTHER" className="bg-gray-800 text-theme-text-main">Other...</option>}
+                             </select>
+                           )}
+                         </div>
                         
                         {/* 🔹 DUAL LANGUAGE TITLES COLUMN */}
                         <div className={isEnglishSubject ? "col-span-3" : "col-span-4"}>
@@ -1281,7 +1605,7 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
                                 value={s.titleUrdu || ''} 
                                 onChange={e => handleUpdateSection(s.id, 'titleUrdu', e.target.value)} 
                                 onKeyDown={e => handleTitleKeyDown(e, s.id, 'titleUrdu')}
-                                className="w-full bg-gray-800 text-gold-500 text-[10px] p-1.5 rounded-md border border-gray-700 outline-none font-urdu text-right resize-none overflow-hidden min-h-[32px]" 
+                                className="w-full bg-white text-slate-900 font-semibold text-[10px] p-1.5 rounded-md border border-slate-300 outline-none focus:border-slate-900 font-urdu text-right resize-none overflow-hidden min-h-[32px]" 
                                 placeholder="اردو عنوان" 
                                 dir="rtl"
                                 rows={1}
@@ -1291,17 +1615,17 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
 
                         {/* 🔹 MARKS VISIBILITY TOGGLE */}
                         <div className="col-span-1">
-                          <div className="flex items-center justify-center gap-2 bg-gray-800 p-1.5 rounded-lg border border-gray-700">
+                          <div className="flex items-center justify-center gap-2 bg-white p-1.5 rounded-lg border border-slate-300">
                              <button 
                                onClick={() => handleUpdateSection(s.id, 'hideSectionMarks', !s.hideSectionMarks)}
-                               className={`p-1 rounded transition-colors ${s.hideSectionMarks ? 'text-red-500 bg-red-500/10' : 'text-emerald-500 bg-emerald-500/10'}`}
+                               className={`p-1 rounded transition-colors ${s.hideSectionMarks ? 'text-red-600 bg-red-50' : 'text-emerald-700 bg-emerald-50'}`}
                                title={s.hideSectionMarks ? "Section Marks Hidden" : "Section Marks Visible"}
                              >
                                 {s.hideSectionMarks ? <EyeOff size={14} /> : <Eye size={14} />}
                              </button>
                              <button 
                                onClick={() => handleUpdateSection(s.id, 'hideSubPartMarks', !s.hideSubPartMarks)}
-                               className={`p-1 rounded transition-colors ${s.hideSubPartMarks ? 'text-red-500 bg-red-500/10' : 'text-emerald-500 bg-emerald-500/10'}`}
+                               className={`p-1 rounded transition-colors ${s.hideSubPartMarks ? 'text-red-600 bg-red-50' : 'text-emerald-700 bg-emerald-50'}`}
                                title={s.hideSubPartMarks ? "Question Marks Hidden" : "Question Marks Visible"}
                              >
                                 <Hash size={14} />
@@ -1315,7 +1639,7 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
                             disabled={isMCQ && !!(s.subParts && s.subParts.length > 0)}
                             value={s.questionCount} 
                             onChange={e => handleUpdateSection(s.id, 'questionCount', parseInt(e.target.value) || 0)} 
-                            className={`w-full bg-gray-800 text-theme-text-main text-[10px] p-2 rounded-lg border border-gray-700 text-center outline-none ${isMCQ && s.subParts && s.subParts.length > 0 ? 'opacity-50' : ''}`} 
+                            className={`w-full bg-white text-slate-900 font-bold text-[10px] p-2 rounded-lg border border-slate-300 text-center outline-none focus:border-slate-900 ${isMCQ && s.subParts && s.subParts.length > 0 ? 'opacity-60' : ''}`} 
                           />
                         </div>
                         <div className="col-span-1">
@@ -1324,7 +1648,7 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
                             disabled={isMCQ && !!(s.subParts && s.subParts.length > 0)}
                             value={s.attemptCount} 
                             onChange={e => handleUpdateSection(s.id, 'attemptCount', parseInt(e.target.value) || 0)} 
-                            className={`w-full bg-gray-800 text-gold-500 font-bold text-[10px] p-2 rounded-lg border border-gray-700 text-center outline-none ${isMCQ && s.subParts && s.subParts.length > 0 ? 'opacity-50' : ''}`} 
+                            className={`w-full bg-white text-slate-900 font-black text-[10px] p-2 rounded-lg border border-slate-300 text-center outline-none focus:border-slate-900 ${isMCQ && s.subParts && s.subParts.length > 0 ? 'opacity-60' : ''}`} 
                           />
                         </div>
                         <div className="col-span-1">
@@ -1333,7 +1657,7 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
                             disabled={!!(s.subParts && s.subParts.length > 0)}
                             value={s.marksPerQuestion} 
                             onChange={e => handleUpdateSection(s.id, 'marksPerQuestion', parseInt(e.target.value) || 0)} 
-                            className={`w-full bg-gray-800 text-theme-text-main text-[10px] p-2 rounded-lg border border-gray-700 text-center outline-none ${s.subParts && s.subParts.length > 0 ? 'opacity-50 cursor-not-allowed bg-gray-950' : ''}`} 
+                            className={`w-full bg-white text-slate-900 font-bold text-[10px] p-2 rounded-lg border border-slate-300 text-center outline-none focus:border-slate-900 ${s.subParts && s.subParts.length > 0 ? 'opacity-60 cursor-not-allowed bg-slate-100' : ''}`} 
                           />
                         </div>
 
@@ -1350,35 +1674,35 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
                         </div>
 
                         <div className="col-span-1 flex justify-center gap-1">
-                           {((isEnglish && (s.type === 'Short' || s.type === 'MCQ' || s.type === 'Summary' || s.type === 'Long' || s.type === 'Letter')) || (!isEnglish && (s.type.toUpperCase() === 'SHORT' || s.type.toUpperCase() === 'LONG' || s.type.toUpperCase() === 'NUMERICAL'))) && (
+                           {((isEnglish && (s.type === 'Short' || s.type === 'MCQ' || s.type === 'Summary' || s.type === 'Long' || s.type === 'Letter' || s.type === 'Essay')) || (!isEnglish && (s.type.toUpperCase() === 'SHORT' || s.type.toUpperCase() === 'LONG' || s.type.toUpperCase() === 'NUMERICAL'))) && (
                              <button 
                                onClick={() => handleToggleParts(s.id)}
-                               className={`p-1.5 rounded transition-all ${isExpanded ? 'bg-gold-500 text-black' : 'text-gold-500 hover:bg-gold-500/10'}`}
+                               className={`p-1.5 rounded-lg border transition-all ${isExpanded ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-900 border-slate-300 hover:bg-slate-900 hover:text-white'}`}
                                title="Configure Question Sub-parts (a, b, c) or Alternatives (OR)"
                              >
                                <ListTree size={16} />
                              </button>
                            )}
-                           <button onClick={() => handleRemoveSection(s.id)} className="text-red-500 p-1.5 hover:bg-red-900/20 rounded transition-all"><Trash2 size={16} /></button>
+                           <button onClick={() => handleRemoveSection(s.id)} className="bg-white text-red-600 border border-red-300 p-1.5 hover:bg-red-600 hover:text-white rounded-lg transition-all"><Trash2 size={16} /></button>
                         </div>
                      </div>
 
                      {isExpanded && (
-                       <div className="ml-8 p-4 bg-gray-800/50 border border-gold-500/30 rounded-xl animate-fadeIn space-y-3">
-                          <div className="flex justify-between items-center mb-2 text-[10px] font-black uppercase tracking-widest text-gold-500">
+                       <div className={`ml-8 p-4 ${sectionBorderStyle.subPartsWrapper} rounded-xl animate-fadeIn space-y-3`}>
+                          <div className="flex justify-between items-center mb-2 text-[10px] font-black uppercase tracking-widest text-slate-900">
                              <div className="flex items-center gap-2">
                                <Info size={12} /> Manage Sub-parts for Question {idx + 1}
                              </div>
                              <button 
                                onClick={() => handleAddPart(s.id)}
-                               className="bg-gold-500/10 text-gold-500 border border-gold-500/30 px-3 py-1 rounded hover:bg-gold-500 hover:text-black transition-all flex items-center gap-1"
+                               className="bg-slate-900 text-white border border-slate-900 px-3 py-1 rounded hover:bg-slate-800 transition-all flex items-center gap-1 font-bold"
                              >
                                <Plus size={10} /> Add Part
                              </button>
                           </div>
 
                           <div className="space-y-2">
-                             <div className="grid grid-cols-12 gap-2 mb-1 text-[8px] font-black uppercase text-theme-text-sub tracking-tighter">
+                             <div className="grid grid-cols-12 gap-2 mb-1 text-[8px] font-black uppercase text-slate-900 tracking-tighter">
                                 <div className="col-span-2 text-center">Type</div>
                                 <div className="col-span-2">Instructions</div>
                                 <div className="col-span-1 text-center">Marks</div>
@@ -1389,23 +1713,26 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
                                 <div className="col-span-1 text-center">Action</div>
                              </div>
                              {s.subParts?.map((part, pIdx) => {
-                               const partTypes = isEnglishSubject && isMCQ
-                                 ? deduplicateTypes([...ENGLISH_MCQ_SUBTYPES, ...typesToRender])
-                                 : typesToRender;
+                               const partTypes = is10thEnglish
+                                 ? (isMCQ ? [...ENGLISH_MCQ_SUBTYPES] : [...ENGLISH_10TH_ALLOWED_TYPES])
+                                 : (isEnglishSubject && isMCQ
+                                     ? deduplicateTypes([...ENGLISH_MCQ_SUBTYPES, ...typesToRender])
+                                     : typesToRender);
                                const matchedPartType = partTypes.find(
                                  pt => pt.toLowerCase() === (part.type || s.type || '').trim().toLowerCase()
                                );
+                               const partBorderStyle = getSectionBoxBorderStyles(part.type || s.type);
 
                                return (
-                                 <div key={part.id} className="grid grid-cols-12 gap-2 items-center bg-gray-950/30 p-2 rounded-lg border border-gray-700/50">
+                                 <div key={part.id} className={`grid grid-cols-12 gap-2 items-center p-2 rounded-lg ${partBorderStyle.subPartRow}`}>
                                     <div className="col-span-2">
                                        <select 
                                          value={matchedPartType || part.type || s.type} 
                                          onChange={e => handleUpdatePart(s.id, part.id, 'type', e.target.value)}
-                                         className="w-full bg-gray-900 border border-gray-700 rounded p-1.5 text-[10px] text-theme-text-main outline-none focus:border-gold-500 font-bold"
+                                         className={`w-full border rounded p-1.5 text-[10px] outline-none font-bold ${partBorderStyle.typeSelect}`}
                                        >
                                           {partTypes.map(pt => (
-                                            <option key={pt} value={pt} className="bg-gray-800">{pt}</option>
+                                            <option key={pt} value={pt} className="bg-white text-slate-900">{pt}</option>
                                           ))}
                                        </select>
                                     </div>
@@ -1413,7 +1740,7 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
                                        <input 
                                          value={part.label} 
                                          onChange={e => handleUpdatePart(s.id, part.id, 'label', e.target.value)}
-                                         className="w-full bg-gray-900 border border-gray-700 rounded p-1.5 text-[10px] text-theme-text-main outline-none focus:border-gold-500"
+                                         className="w-full bg-white border border-slate-300 rounded p-1.5 text-[10px] text-slate-900 font-semibold outline-none focus:border-slate-900"
                                          placeholder="Instruction Text"
                                        />
                                     </div>
@@ -1423,7 +1750,7 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
                                          type="number"
                                          value={part.marks} 
                                          onChange={e => handleUpdatePart(s.id, part.id, 'marks', parseInt(e.target.value) || 0)}
-                                         className="w-full bg-gray-900 border border-gray-700 rounded p-1.5 text-[10px] text-gold-500 font-black text-center outline-none focus:border-gold-500"
+                                         className="w-full bg-white border border-slate-300 rounded p-1.5 text-[10px] text-slate-900 font-black text-center outline-none focus:border-slate-900"
                                        />
                                     </div>
 
@@ -1433,7 +1760,7 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
                                          type="number"
                                          value={part.questionCount || 0} 
                                          onChange={e => handleUpdatePart(s.id, part.id, 'questionCount', parseInt(e.target.value) || 0)}
-                                         className="w-full bg-gray-900 border border-gray-700 rounded p-1.5 text-[10px] text-theme-text-main font-bold text-center outline-none focus:border-gold-500"
+                                         className="w-full bg-white border border-slate-300 rounded p-1.5 text-[10px] text-slate-900 font-bold text-center outline-none focus:border-slate-900"
                                        />
                                     </div>
 
@@ -1443,7 +1770,7 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
                                          type="number"
                                          value={part.attemptCount || 0} 
                                          onChange={e => handleUpdatePart(s.id, part.id, 'attemptCount', parseInt(e.target.value) || 0)}
-                                         className="w-full bg-gray-900 border border-gray-700 rounded p-1.5 text-[10px] text-gold-500 font-bold text-center outline-none focus:border-gold-500"
+                                         className="w-full bg-white border border-slate-300 rounded p-1.5 text-[10px] text-slate-900 font-black text-center outline-none focus:border-slate-900"
                                        />
                                     </div>
                                     
@@ -1462,7 +1789,7 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
                                        {pIdx > 0 && (
                                          <button 
                                            onClick={() => handleUpdatePart(s.id, part.id, 'isAlternative', !part.isAlternative)}
-                                           className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-tighter transition-all ${part.isAlternative ? 'bg-gold-500 text-black border-gold-500' : 'bg-gray-800 text-theme-text-sub border border-gray-700 hover:text-theme-text-main'}`}
+                                           className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-tighter transition-all ${part.isAlternative ? 'bg-slate-900 text-white border border-slate-900' : 'bg-white text-slate-800 border border-slate-300 hover:bg-slate-900 hover:text-white'}`}
                                          >
                                             <Split size={10} /> {part.isAlternative ? 'OR Enabled' : 'Add OR'}
                                          </button>
@@ -1472,7 +1799,7 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
                                     <div className="col-span-1 flex justify-end">
                                        <button 
                                          onClick={() => handleRemovePart(s.id, part.id)}
-                                         className="p-1.5 text-red-400 hover:bg-red-900/30 rounded transition-all"
+                                         className="p-1.5 bg-white text-red-600 border border-red-300 hover:bg-red-600 hover:text-white rounded transition-all"
                                        >
                                          <Trash2 size={12} />
                                        </button>

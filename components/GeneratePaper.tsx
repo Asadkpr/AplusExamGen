@@ -22,12 +22,21 @@ import { CustomPatternModal } from './CustomPatternModal';
 import { sortSectionsByStandardSequence, getSectionSortRank } from './PaperPatterns';
 import {
   matchesQuestionType,
-  pickFullBoardPattern,
   sortSectionsByBoardSequence,
   renumberSectionTitlesInPlace,
   deduplicateTypes,
-  canonicalizeTypeForDisplay
+  canonicalizeTypeForDisplay,
+  getStrictSubjectDefaultTypes
 } from '../services/questionTypeService';
+import {
+  isPunjabEnglishBoardClass,
+  is9thEnglishClass,
+  is10thEnglishClass,
+  ENGLISH_10TH_ALLOWED_TYPES,
+  resolveDefaultBoardPattern,
+  applyFixed9thEnglishHeadings,
+  applyFixed10thEnglishHeadings
+} from '../services/punjabEnglishBoardPatterns';
 import { useBackHandler, pushBackGuard } from '../services/backNavigationService';
 import { renderFormattedTextWithLatex } from '../services/latexTableRenderer';
 import html2canvas from 'html2canvas';
@@ -199,6 +208,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
   const [availablePatterns, setAvailablePatterns] = useState<PaperPattern[]>([]);
   const [selectedPatternId, setSelectedPatternId] = useState<string>('');
   const [originalSections, setOriginalSections] = useState<PaperPatternSection[]>([]);
+  const [customPatternDraftSections, setCustomPatternDraftSections] = useState<PaperPatternSection[] | null>(null);
   const [effectiveSections, setEffectiveSections] = useState<PaperPatternSection[]>([]);
   const [paperTime, setPaperTime] = useState<string>('2:00 Hours');
   const [paperCode, setPaperCode] = useState<string>('');
@@ -311,7 +321,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
 
   useEffect(() => {
     if (step !== 7) return;
-    const A4_WIDTH_PX = 794;
+    const SHEET_WIDTH_PX = papersPerSheet === 2 ? 1123 : 794;
 
     const updateScale = () => {
       const outer = previewOuterRef.current;
@@ -319,8 +329,8 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
       if (!outer || !scaler) return;
 
       const availableWidth = outer.clientWidth;
-      if (availableWidth > 0 && availableWidth < A4_WIDTH_PX) {
-        const nextScale = availableWidth / A4_WIDTH_PX;
+      if (availableWidth > 0 && availableWidth < SHEET_WIDTH_PX) {
+        const nextScale = availableWidth / SHEET_WIDTH_PX;
         setPreviewScale(nextScale);
         setScaledHeight(Math.ceil(scaler.scrollHeight * nextScale));
       } else {
@@ -501,10 +511,15 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
     return availableChapters.filter(ch => selectedChapters.includes(ch.id));
   }, [availableChapters, selectedChapters]);
 
+  const isPunjabEnglishDefault = useMemo(
+    () => isPunjabEnglishBoardClass(selectedClass, selectedSubject),
+    [selectedClass, selectedSubject]
+  );
+
   // Subject's official Full Board Pattern used as default template & sequence reference
   const defaultBoardPattern = useMemo(
-    () => pickFullBoardPattern(availablePatterns),
-    [availablePatterns]
+    () => resolveDefaultBoardPattern(availablePatterns, selectedClass, selectedSubject),
+    [availablePatterns, selectedClass, selectedSubject]
   );
 
   // Filter any chapter question pool strictly to the user's selected chapters & topics, ordered by chapter/topic sequence
@@ -550,17 +565,38 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
     });
   };
 
-  // Preview badges for the Custom Pattern card: ONLY the selected subject & topics' types in Board Pattern order
+  // Preview badges for the Custom Pattern card:
+  // For English 9th-12th, always preview the complete Punjab Full Board Pattern sections;
+  // for other subjects, preview the selected topics' types in Board Pattern order.
   const customCardPreviewTypes = useMemo(() => {
+    if (is10thEnglishClass(selectedClass, selectedSubject)) {
+      return [...ENGLISH_10TH_ALLOWED_TYPES];
+    }
     const boardSecs = defaultBoardPattern?.sections || [];
-    if (customPoolQuestions.length > 0) {
-      const rawTypes = deduplicateTypes(
-        customPoolQuestions
-          .map(q => canonicalizeTypeForDisplay(q.type || '', isEnglish))
-          .filter(Boolean)
+    const hasEngMcqSubtypes =
+      isEnglish &&
+      customPoolQuestions.some(q =>
+        ['verb', 'spelling', 'meaning', 'grammar'].includes((q.type || '').trim().toLowerCase())
       );
+    const poolExtraTypes = customPoolQuestions.length > 0
+      ? deduplicateTypes([
+          ...(hasEngMcqSubtypes ? ['MCQ'] : []),
+          ...customPoolQuestions
+            .map(q => canonicalizeTypeForDisplay(q.type || '', isEnglish))
+            .filter(t => t && (!isEnglish || !['verb', 'spelling', 'meaning', 'grammar'].includes(t.toLowerCase())))
+        ])
+      : [];
+
+    if (isPunjabEnglishDefault && boardSecs.length > 0) {
+      const boardTypes = deduplicateTypes(boardSecs.map(s => s.type));
+      const extrasNotInBoard = poolExtraTypes.filter(
+        t => !boardTypes.some(bt => matchesQuestionType(t, bt, isEnglish))
+      );
+      return deduplicateTypes([...boardTypes, ...extrasNotInBoard]);
+    }
+    if (customPoolQuestions.length > 0) {
       const mapped = deduplicateTypes(
-        rawTypes.map(t => {
+        poolExtraTypes.map(t => {
           const bMatch = boardSecs.find(bs => matchesQuestionType(t, bs.type, isEnglish));
           return bMatch ? bMatch.type : t;
         })
@@ -577,8 +613,8 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
     if (boardSecs.length > 0) {
       return deduplicateTypes(boardSecs.map(s => s.type));
     }
-    return ['MCQ', 'Short', 'Long'];
-  }, [customPoolQuestions, defaultBoardPattern, isEnglish]);
+    return getStrictSubjectDefaultTypes(selectedSubject);
+  }, [customPoolQuestions, defaultBoardPattern, isEnglish, isPunjabEnglishDefault, selectedClass, selectedSubject]);
 
   useEffect(() => {
     if (!selectedSubject || !selectedClass || selectedChapters.length === 0) {
@@ -657,6 +693,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
       setSelectedChapters([]);
       setSelectedSubtopics([]);
       setSelectedPatternId('');
+      setCustomPatternDraftSections(null);
       setSectionSelections({});
       setQuestionPool([]);
       setAvailableChapters([]);
@@ -673,6 +710,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
       setSelectedChapters([]);
       setSelectedSubtopics([]);
       setSelectedPatternId('');
+      setCustomPatternDraftSections(null);
       setSectionSelections({});
       setQuestionPool([]);
       setAvailableChapters([]);
@@ -949,8 +987,12 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
           attemptCount: Math.min(completeQuestions, sec.attemptCount) 
         } : null;
       }).filter((s): s is PaperPatternSection => s !== null);
-      // Preserve exact Board Pattern sequence (only cleanly re-number Q1, Q2, ... if any empty section was removed)
-      const sortedUpdated = renumberSectionTitlesInPlace(updatedSections);
+      // Preserve exact Board Pattern sequence (re-number sequentially if any empty section was removed)
+      const sortedUpdated = is9thEnglishClass(selectedClass, selectedSubject)
+        ? applyFixed9thEnglishHeadings(updatedSections)
+        : is10thEnglishClass(selectedClass, selectedSubject)
+        ? applyFixed10thEnglishHeadings(updatedSections)
+        : renumberSectionTitlesInPlace(updatedSections);
       setEffectiveSections(sortedUpdated);
       setStep(6);
     }
@@ -987,12 +1029,22 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
     }
   };
 
-  const handlePatternSelect = async (p: PaperPattern) => {
+  const handlePatternSelect = async (p: PaperPattern, draftSections?: PaperPatternSection[]) => {
     // Keep predefined Board Pattern order exact; sort custom patterns strictly in the subject's Board Pattern sequence
-    const sortedSections = p.id.startsWith('custom-')
+    const rawSorted = p.id.startsWith('custom-')
       ? sortSectionsByBoardSequence(p.sections, defaultBoardPattern, isEnglish, sortSectionsByStandardSequence, getSectionSortRank)
       : renumberSectionTitlesInPlace(p.sections);
+    const sortedSections = is9thEnglishClass(selectedClass, selectedSubject)
+      ? applyFixed9thEnglishHeadings(rawSorted)
+      : is10thEnglishClass(selectedClass, selectedSubject)
+      ? applyFixed10thEnglishHeadings(rawSorted)
+      : rawSorted;
     setSelectedPatternId(p.id);
+    if (p.id.startsWith('custom-') && draftSections && draftSections.length > 0) {
+      setCustomPatternDraftSections(draftSections);
+    } else if (!p.id.startsWith('custom-')) {
+      setCustomPatternDraftSections(null);
+    }
     setOriginalSections(sortedSections);
     setEffectiveSections(sortedSections);
     setPaperTime(p.timeAllowed || '2:00 Hours');
@@ -1005,6 +1057,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
     if (selectedPatternId.startsWith('custom-')) {
       setSelectedPatternId('');
     }
+    setCustomPatternDraftSections(null);
   };
 
   const toggleChapter = (chapterId: string, chapterSubtopics: Subtopic[]) => {
@@ -1179,6 +1232,175 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
         } catch {
           // ignore font wait errors
         }
+      }
+
+      // 🔹 2 PAGES PER SHEET (SIDE BY SIDE ON LANDSCAPE A4)
+      const logicalPageNodes = papersPerSheet === 2
+        ? Array.from(sourceElement.querySelectorAll('[data-logical-page-canvas="true"]')) as HTMLElement[]
+        : [];
+
+      if (papersPerSheet === 2 && logicalPageNodes.length > 0) {
+        const a4DomWidth = 794;
+        const pageCanvases: HTMLCanvasElement[] = [];
+
+        tempWrapper = document.createElement('div');
+        tempWrapper.id = 'pdf-render-sandbox';
+        tempWrapper.style.cssText = [
+          'position: absolute',
+          'top: 0px',
+          'left: 0px',
+          `width: ${a4DomWidth}px`,
+          'background-color: #ffffff',
+          'color: #000000',
+          'z-index: -10',
+          'opacity: 1',
+          'visibility: visible',
+          'display: block',
+          'pointer-events: none',
+          'overflow: visible',
+          'margin: 0',
+          'padding: 0',
+          'box-sizing: border-box'
+        ].join(';');
+        document.body.appendChild(tempWrapper);
+
+        window.scrollTo(0, 0);
+
+        for (const pageNode of logicalPageNodes) {
+          tempWrapper.innerHTML = '';
+          const clonedPage = pageNode.cloneNode(true) as HTMLElement;
+          clonedPage.classList.add('pdf-exporting');
+          clonedPage.style.transform = 'none';
+          clonedPage.style.width = `${a4DomWidth}px`;
+          clonedPage.style.minHeight = '1123px';
+          clonedPage.style.backgroundColor = '#ffffff';
+          clonedPage.style.color = '#000000';
+          clonedPage.style.margin = '0';
+          clonedPage.style.boxSizing = 'border-box';
+          clonedPage.querySelectorAll('.page-boundary-marker, .print\\:hidden, .print-hidden').forEach(el => el.remove());
+
+          const imgs = Array.from(clonedPage.querySelectorAll('img'));
+          imgs.forEach(img => {
+            if (img.src && !img.src.startsWith('data:')) {
+              img.crossOrigin = 'anonymous';
+            }
+          });
+
+          tempWrapper.appendChild(clonedPage);
+
+          await Promise.all(
+            imgs.map(
+              img =>
+                new Promise<void>(resolve => {
+                  if (img.complete && img.naturalWidth > 0) {
+                    resolve();
+                    return;
+                  }
+                  const timer = setTimeout(resolve, 1200);
+                  img.onload = () => { clearTimeout(timer); resolve(); };
+                  img.onerror = () => { clearTimeout(timer); img.style.display = 'none'; resolve(); };
+                })
+            )
+          );
+
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+          const pageHeight = Math.max(1123, clonedPage.scrollHeight, clonedPage.offsetHeight);
+          const pageCanvas = await html2canvas(clonedPage, {
+            scale: 2,
+            useCORS: true,
+            allowTaint: false,
+            backgroundColor: '#ffffff',
+            logging: false,
+            width: a4DomWidth,
+            height: pageHeight,
+            windowWidth: 1024,
+            scrollX: 0,
+            scrollY: 0,
+            x: 0,
+            y: 0,
+            onclone: clonedDoc => {
+              const rootEl = clonedDoc.getElementById('root');
+              if (rootEl) rootEl.style.display = 'none';
+              clonedDoc.body.style.backgroundColor = '#ffffff';
+              clonedDoc.body.style.margin = '0';
+              clonedDoc.body.style.padding = '0';
+              const fixStyle = clonedDoc.createElement('style');
+              fixStyle.textContent = `
+                img[width="1"][height="1"],
+                body > div > img {
+                  display: inline !important;
+                  vertical-align: baseline !important;
+                }
+                mjx-assistive-mml {
+                  display: none !important;
+                }
+              `;
+              clonedDoc.head.appendChild(fixStyle);
+              const sandbox = clonedDoc.getElementById('pdf-render-sandbox');
+              if (sandbox) {
+                sandbox.style.zIndex = '99999';
+                sandbox.style.opacity = '1';
+                sandbox.style.visibility = 'visible';
+                sandbox.style.display = 'block';
+                sandbox.style.top = '0px';
+                sandbox.style.left = '0px';
+              }
+            }
+          });
+          pageCanvases.push(pageCanvas);
+        }
+
+        window.scrollTo(savedScrollX, savedScrollY);
+
+        const pdf = new jsPDF({
+          orientation: 'landscape',
+          unit: 'mm',
+          format: 'a4',
+          compress: true
+        });
+
+        const marginMm = 4;
+        const centerGapMm = 4;
+        const slotWidthMm = (297 - marginMm * 2 - centerGapMm) / 2; // 142.5mm
+        const slotMaxHeightMm = 210 - marginMm * 2; // 202mm
+
+        const drawSlot = (canvasEl: HTMLCanvasElement, slotX: number) => {
+          const aspectH = (canvasEl.height / canvasEl.width) * slotWidthMm;
+          let drawW = slotWidthMm;
+          let drawH = aspectH;
+          if (drawH > slotMaxHeightMm) {
+            const shrink = slotMaxHeightMm / drawH;
+            drawH = slotMaxHeightMm;
+            drawW = slotWidthMm * shrink;
+          }
+          const imgData = canvasEl.toDataURL('image/jpeg', 0.96);
+          pdf.addImage(imgData, 'JPEG', slotX + (slotWidthMm - drawW) / 2, marginMm, drawW, drawH);
+        };
+
+        for (let i = 0; i < pageCanvases.length; i += 2) {
+          if (i > 0) {
+            pdf.addPage('a4', 'landscape');
+          }
+          drawSlot(pageCanvases[i], marginMm);
+
+          // Subtle center fold/cut guide line
+          pdf.setDrawColor(210, 214, 220);
+          pdf.setLineWidth(0.2);
+          pdf.line(148.5, marginMm, 148.5, 210 - marginMm);
+
+          if (pageCanvases[i + 1]) {
+            drawSlot(pageCanvases[i + 1], marginMm + slotWidthMm + centerGapMm);
+          }
+        }
+
+        pdf.save(`${cleanFileName}.pdf`);
+        setSaveStatusMessage({
+          type: 'success',
+          text: "PDF downloaded successfully (2 Pages / Sheet)! (پی ڈی ایف کامیابی سے ڈاؤن لوڈ ہو گئی ہے)"
+        });
+        setTimeout(() => setSaveStatusMessage(null), 4000);
+        return;
       }
 
       // Create an isolated A4-width render container at (0, 0) behind #root
@@ -1419,117 +1641,6 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
     }
   };
 
-  const handleDownloadWord = () => {
-    setIsActionsMenuOpen(false);
-    const cleanFileName = `${selectedClass}_${selectedSubject}_Exam_Paper`.replace(/[^a-zA-Z0-9_\u0600-\u06FF-]/g, '_');
-    const sourceElement = document.getElementById('printable-section');
-    if (!sourceElement) return;
-
-    const cloned = sourceElement.cloneNode(true) as HTMLElement;
-    cloned.querySelectorAll('.page-boundary-marker, .print\\:hidden, .print-hidden, .watermark-full-page').forEach(el => el.remove());
-
-    // Ensure all LaTeX tables and HTML tables have explicit Word-compatible attributes
-    cloned.querySelectorAll('table').forEach(tbl => {
-      const htmlTbl = tbl as HTMLTableElement;
-      if (htmlTbl.classList.contains('latex-array-table')) {
-        htmlTbl.setAttribute('border', '1');
-        htmlTbl.setAttribute('cellspacing', '0');
-        htmlTbl.setAttribute('cellpadding', '4');
-        htmlTbl.style.borderCollapse = 'collapse';
-        htmlTbl.style.maxWidth = '100%';
-        htmlTbl.style.margin = '4pt 0';
-      }
-    });
-
-    // Convert stacked fraction spans into inline fraction tables or clean (num/den) for Word compatibility
-    cloned.querySelectorAll('.inline-flex.flex-col.items-center').forEach(frac => {
-      const children = frac.children;
-      if (children.length === 2) {
-        const numHtml = children[0].innerHTML;
-        const denHtml = children[1].innerHTML;
-        const spanReplacement = document.createElement('span');
-        spanReplacement.style.cssText = 'display:inline-block; vertical-align:middle; text-align:center; margin:0 2pt;';
-        spanReplacement.innerHTML = `<span style="border-bottom:1pt solid #000; padding:0 2pt;">${numHtml}</span>/<span style="padding:0 2pt;">${denHtml}</span>`;
-        frac.replaceWith(spanReplacement);
-      }
-    });
-
-    // Convert page-break-before elements to explicit Word page breaks
-    cloned.querySelectorAll('.page-break-before').forEach(pb => {
-      const wordBreak = document.createElement('br');
-      wordBreak.setAttribute('clear', 'all');
-      wordBreak.style.cssText = 'page-break-before:always; mso-break-type:section-break;';
-      pb.parentNode?.insertBefore(wordBreak, pb);
-    });
-
-    const wordHtml = `<!DOCTYPE html>
-<html xmlns:o="urn:schemas-microsoft-com:office:office"
-      xmlns:w="urn:schemas-microsoft-com:office:word"
-      xmlns="http://www.w3.org/TR/REC-html40">
-<head>
-  <meta charset="utf-8" />
-  <title>${cleanFileName}</title>
-  <!--[if gte mso 9]>
-  <xml>
-    <w:WordDocument>
-      <w:View>Print</w:View>
-      <w:Zoom>100</w:Zoom>
-      <w:DoNotOptimizeForBrowser/>
-    </w:WordDocument>
-  </xml>
-  <![endif]-->
-  <style>
-    @page {
-      size: 210mm 297mm;
-      margin: 10mm 10mm 10mm 10mm;
-    }
-    body {
-      font-family: "Times New Roman", serif;
-      color: #000000;
-      background: #ffffff;
-      font-size: ${fontSize}px;
-      margin: 0;
-      padding: 0;
-    }
-    [dir="rtl"], .font-urdu {
-      font-family: "Jameel Noori Nastaleeq", "Noto Nastaliq Urdu", "Traditional Arabic", serif;
-    }
-    table.latex-array-table {
-      border-collapse: collapse !important;
-      max-width: 100% !important;
-      margin: 4pt 0 !important;
-      direction: ltr !important;
-    }
-    table.latex-array-table td, table.latex-array-table th {
-      border: 1pt solid #000000 !important;
-      padding: 3pt 6pt !important;
-      vertical-align: middle !important;
-      word-wrap: break-word !important;
-    }
-  </style>
-</head>
-<body>
-  ${cloned.innerHTML}
-</body>
-</html>`;
-
-    const blob = new Blob(['\ufeff', wordHtml], { type: 'application/msword;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${cleanFileName}.doc`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-
-    setSaveStatusMessage({
-      type: 'success',
-      text: "Word file downloaded successfully! (ورڈ فائل کامیابی سے ڈاؤن لوڈ ہو گئی ہے)"
-    });
-    setTimeout(() => setSaveStatusMessage(null), 4000);
-  };
-
   const handleSaveOrUpdate = () => executeSave(true);
   const getClassIcon = (cls: string) => <GraduationCap size={32} />;
   const activeSection = originalSections.find(s => s.id === activeTabId);
@@ -1594,28 +1705,28 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
 
     if (!hasEng && !hasUrdu) return null;
 
-    const containerClass = isDual 
-      ? "grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-2 mt-2 pt-2 border-t border-surface-700/30" 
-      : "flex flex-wrap gap-x-6 gap-y-1 mt-2 pt-2 border-t border-surface-700/30";
+    const containerClass = isDual
+      ? "grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 mt-1.5 pt-1.5 border-t border-surface-700/30"
+      : "flex flex-wrap gap-x-6 gap-y-1 mt-1.5 pt-1.5 border-t border-surface-700/30";
 
     return (
       <div className={containerClass}>
         {hasEng && (
-          <div className={isDual ? "space-y-1" : "flex flex-wrap gap-x-6 gap-y-1"}>
+          <div className={isDual ? "grid grid-cols-2 gap-x-4 gap-y-0.5" : "flex flex-wrap gap-x-6 gap-y-1"}>
             {q.options!.map((opt, i) => (
-              <div key={i} className={`flex items-center gap-1.5 text-[10px] ${q.correctAnswer === String.fromCharCode(65 + i) ? 'text-gold-500 font-black' : 'text-theme-text-muted'}`}>
-                <span className="opacity-50 font-bold">{String.fromCharCode(65 + i)}.</span>
-                <span className="whitespace-nowrap">{renderFormattedPreview(opt)}</span>
+              <div key={i} className={`flex items-start gap-1.5 text-[11px] leading-snug ${q.correctAnswer === String.fromCharCode(65 + i) ? 'text-gold-500 font-black' : 'text-theme-text-muted'}`}>
+                <span className="opacity-50 font-bold shrink-0">{String.fromCharCode(65 + i)}.</span>
+                <span className="break-words">{renderFormattedPreview(opt)}</span>
               </div>
             ))}
           </div>
         )}
         {hasUrdu && (
-          <div className={isDual ? "space-y-1 text-right font-urdu" : "flex flex-wrap flex-row-reverse gap-x-6 gap-y-1 font-urdu"} dir="rtl">
+          <div className={isDual ? "grid grid-cols-2 gap-x-4 gap-y-0.5 text-right font-urdu" : "flex flex-wrap flex-row-reverse gap-x-6 gap-y-1 font-urdu"} dir="rtl">
             {q.optionsUrdu!.map((opt, i) => (
-              <div key={i} className={`flex items-center gap-1.5 text-[12px] ${q.correctAnswer === String.fromCharCode(65 + i) ? 'text-gold-500 font-black' : 'text-theme-text-muted opacity-80'}`}>
-                <span className="opacity-30 font-bold">({String.fromCharCode(65 + i)})</span>
-                <span className="whitespace-nowrap">{renderFormattedPreview(opt)}</span>
+              <div key={i} className={`flex items-start gap-1.5 text-[12px] leading-snug ${q.correctAnswer === String.fromCharCode(65 + i) ? 'text-gold-500 font-black' : 'text-theme-text-muted opacity-80'}`}>
+                <span className="opacity-30 font-bold shrink-0">({String.fromCharCode(65 + i)})</span>
+                <span className="break-words">{renderFormattedPreview(opt)}</span>
               </div>
             ))}
           </div>
@@ -1639,8 +1750,8 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
       >
         <div className="flex items-start justify-between gap-4 w-full">
           <div className="flex items-start gap-3 overflow-hidden">
-            <div className={`w-6 h-6 rounded flex items-center justify-center shrink-0 font-black text-[10px] mt-1 ${question ? 'bg-gold-500 text-black' : 'bg-gray-800 text-gray-500'}`}>
-              {partLabel}
+            <div className={`min-w-[24px] h-6 px-1.5 rounded flex items-center justify-center shrink-0 font-black text-[10px] mt-1 ${question ? 'bg-gold-500 text-black' : 'bg-gray-800 text-gray-500'}`}>
+              {(partLabel && partLabel.trim().length <= 12) ? partLabel : (partType || `(${String.fromCharCode(97 + partIdx)})`)}
             </div>
             <div className="flex-grow overflow-hidden">
               {question ? (
@@ -1674,7 +1785,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
   return (
     <div className="min-h-screen bg-surface-900 flex flex-col relative print:bg-white font-sans transition-colors duration-300 tex2jax_process">
       <header className="bg-surface-800 border-b border-surface-700 sticky top-0 z-[100] print:hidden min-h-[60px] sm:min-h-[90px] py-1.5 sm:py-0 flex flex-col justify-center px-2 sm:px-6 shadow-2xl">
-          <div className="max-w-7xl mx-auto w-full flex items-center justify-between gap-1.5 sm:gap-4">
+          <div className={`${step === 5 ? 'max-w-none' : 'max-w-7xl'} mx-auto w-full flex items-center justify-between gap-1.5 sm:gap-4`}>
               <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
                 <button onClick={() => step > 1 ? setStep(step - 1) : onBack()} className="text-theme-text-muted hover:text-gold-500 p-1 sm:p-2 transition-colors flex items-center gap-0.5 sm:gap-1 group">
                   <ArrowLeft size={16} className="sm:w-5 sm:h-5 group-hover:-translate-x-1 transition-transform" />
@@ -1779,17 +1890,17 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                        </select>
                     </div>
 
-                    {/* Paper Per Sheet (1 or 2 Tests per Sheet) */}
+                    {/* Pages Per Sheet (1 or 2 Pages Side by Side per Sheet) */}
                     <div className="bg-surface-900/50 border border-surface-700 pl-1 sm:pl-3 pr-1 py-0.5 sm:py-1 rounded-lg sm:rounded-xl flex items-center gap-1 sm:gap-2 shadow-inner shrink-0">
-                       <span className="text-[8px] sm:text-[9px] text-theme-text-muted font-black uppercase tracking-tight sm:tracking-widest whitespace-nowrap">Per Sheet:</span>
+                       <span className="text-[8px] sm:text-[9px] text-theme-text-muted font-black uppercase tracking-tight sm:tracking-widest whitespace-nowrap">Pages/Sheet:</span>
                        <select
                          value={papersPerSheet}
                          onChange={(e) => setPapersPerSheet(Number(e.target.value) as 1 | 2)}
                          className="bg-surface-800 border border-surface-700 text-theme-text-main text-[8px] sm:text-[11px] font-bold rounded-md sm:rounded-lg px-1 sm:px-2 py-0.5 sm:py-1 outline-none focus:ring-1 focus:ring-gold-500/50 transition-all cursor-pointer"
-                         title="Select Papers Per Sheet (1 or 2 Tests Per Sheet)"
+                         title="Select Pages Per Sheet (1 Page Portrait or 2 Pages Side by Side on Landscape Sheet)"
                        >
-                         <option value={1}>1 Test / Sheet</option>
-                         <option value={2}>2 Tests / Sheet</option>
+                         <option value={1}>1 Page / Sheet</option>
+                         <option value={2}>2 Pages / Sheet</option>
                        </select>
                     </div>
 
@@ -1857,18 +1968,6 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                       <span>{isDownloadingPdf ? 'PDF...' : 'PDF'}</span>
                     </Button>
 
-                    {/* Direct Word Download Button */}
-                    <Button 
-                      onClick={handleDownloadWord} 
-                      disabled={isDownloadingPdf || isSavingPaper}
-                      variant="secondary" 
-                      className="!w-auto !h-6 sm:!h-9 !py-0.5 sm:!py-1.5 !px-2 sm:!px-3 !text-[8px] sm:!text-[10px] flex items-center font-bold whitespace-nowrap bg-surface-700 hover:bg-surface-600 text-theme-text-main border-surface-600 shrink-0"
-                      title="Download paper as Word (.doc)"
-                    >
-                      <FileText size={11} className="mr-1 text-gold-400 sm:w-3.5 sm:h-3.5" /> 
-                      <span>Word</span>
-                    </Button>
-
                     {/* Setting Toggle Dropdown (Word 'Setting' instead of icon) */}
                     <div className="relative shrink-0" ref={actionsMenuRef}>
                       <Button 
@@ -1899,13 +1998,6 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                               Download PDF
                             </button>
                             <button 
-                              onClick={handleDownloadWord} 
-                              className="w-full text-left px-4 py-3 text-[11px] text-theme-text-muted hover:bg-gold-500 hover:text-black flex items-center gap-3 transition-colors font-black uppercase"
-                            >
-                              <FileText size={15} className="text-gold-500" /> 
-                              Download Word (.doc)
-                            </button>
-                            <button 
                               onClick={handlePrint} 
                               className="w-full text-left px-4 py-3 text-[11px] text-theme-text-muted hover:bg-gold-500 hover:text-black flex items-center gap-3 transition-colors font-black uppercase"
                             >
@@ -1915,15 +2007,15 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                             <div className="px-4 py-2.5 flex items-center justify-between gap-2">
                               <span className="text-[10px] text-theme-text-muted font-black uppercase flex items-center gap-2">
                                 <Layout size={14} className="text-gold-500" />
-                                Paper Per Sheet
+                                Pages Per Sheet
                               </span>
                               <select
                                 value={papersPerSheet}
                                 onChange={(e) => setPapersPerSheet(Number(e.target.value) as 1 | 2)}
                                 className="bg-surface-900 border border-surface-700 text-theme-text-main text-[10px] font-bold rounded-lg px-2 py-1 outline-none"
                               >
-                                <option value={1}>1 Test / Sheet</option>
-                                <option value={2}>2 Tests / Sheet</option>
+                                <option value={1}>1 Page / Sheet</option>
+                                <option value={2}>2 Pages / Sheet</option>
                               </select>
                             </div>
                             <div className="px-4 py-2.5 flex items-center justify-between gap-2">
@@ -2035,7 +2127,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
           </div>
       </header>
 
-      <main className={`flex-grow ${step <= 2 ? 'max-w-6xl' : 'max-w-4xl'} mx-auto w-full px-4 py-8 sm:py-12 print:p-0`}>
+      <main className={`flex-grow ${step === 5 ? 'max-w-none w-full px-2 sm:px-4 lg:px-6 py-2' : step === 7 && papersPerSheet === 2 ? 'max-w-7xl px-3 sm:px-6 py-4 sm:py-6' : `${step <= 2 ? 'max-w-6xl' : 'max-w-4xl'} px-4 py-8 sm:py-12`} mx-auto w-full print:p-0`}>
           {step === 1 && (
             <div className="animate-fadeIn grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-6 max-w-5xl mx-auto justify-items-center">
               {CLASSES.map((cls, idx) => {
@@ -2222,7 +2314,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                           </div>
                           <span className="text-[11px] text-theme-text-muted font-bold block mt-0.5">
                             {defaultBoardPattern
-                              ? `Default: ${defaultBoardPattern.name}`
+                              ? `Default: ${defaultBoardPattern.name}${defaultBoardPattern.totalMarks ? ` (${defaultBoardPattern.totalMarks} Marks)` : ''}`
                               : 'Create custom layout for selected topics'}
                           </span>
                         </div>
@@ -2230,9 +2322,11 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                     </div>
                     <div className="mb-6 flex-grow">
                       <p className="text-xs text-theme-text-muted leading-relaxed mb-3">
-                        {defaultBoardPattern
-                          ? `Starts with ${selectedSubject} Full Board Pattern sequence, showing only your selected topics' question types.`
-                          : 'Configure question types and marks for your selected topics in Board Pattern sequence.'}
+                        {isPunjabEnglishDefault && defaultBoardPattern
+                          ? `Pre-built with the complete Punjab Full Board Paper Pattern (${defaultBoardPattern.totalMarks} Marks) by default — edit marks, questions, or sections anytime.`
+                          : defaultBoardPattern
+                            ? `Starts with ${selectedSubject} Full Board Pattern sequence, showing only your selected topics' question types.`
+                            : 'Configure question types and marks for your selected topics in Board Pattern sequence.'}
                       </p>
                       <div className="flex flex-wrap gap-2">
                         {customCardPreviewTypes.slice(0, 8).map((t, i) => (
@@ -2321,9 +2415,10 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                   scopedQuestionPool={customPoolQuestions}
                   isLoadingQuestionPool={isLoadingCustomPool}
                   boardPattern={defaultBoardPattern}
+                  subjectPatterns={availablePatterns}
                   user={user}
                   initialPattern={
-                    selectedPatternId.startsWith('custom-') && originalSections.length > 0
+                    selectedPatternId.startsWith('custom-') && ((customPatternDraftSections && customPatternDraftSections.length > 0) || originalSections.length > 0)
                       ? {
                           id: selectedPatternId,
                           name: defaultBoardPattern?.name
@@ -2334,7 +2429,9 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                           timeAllowed: paperTime,
                           classLevel: selectedClass,
                           subject: selectedSubject,
-                          sections: originalSections
+                          sections: customPatternDraftSections && customPatternDraftSections.length > 0
+                            ? customPatternDraftSections
+                            : originalSections
                         }
                       : null
                   }
@@ -2344,53 +2441,96 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
           )}
 
           {step === 5 && (
-            <div className="animate-fadeIn flex flex-col h-full space-y-4">
-                <div className="text-center flex-shrink-0"><h2 className="text-2xl font-bold text-theme-text-main uppercase tracking-wider">Select Questions</h2></div>
-                <div className="bg-surface-800 border border-surface-700 rounded-2xl overflow-hidden flex flex-col relative shadow-2xl" style={{ height: 'calc(100vh - 280px)', minHeight: '500px' }}>
-                    <div className="flex-shrink-0 z-40 bg-surface-900 border-b-2 border-gold-500/30 shadow-xl">
-                        <div className="flex gap-2 p-2 overflow-x-auto custom-scrollbar border-b border-surface-700/50">
+            <div className="animate-fadeIn flex flex-col h-full w-full">
+                <div className="bg-surface-800 border border-surface-700 rounded-2xl overflow-hidden flex flex-col relative shadow-2xl w-full h-[calc(100vh-78px)] sm:h-[calc(100vh-108px)] min-h-[540px]">
+                    <div className="flex-shrink-0 z-40 bg-surface-900 border-b border-gold-500/30 shadow-md">
+                        {/* Compact Top Header + Inline Auto / Manual / Clear Actions */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-1.5 border-b border-surface-700/60 bg-surface-800/95">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <h2 className="text-sm sm:text-base font-black text-theme-text-main uppercase tracking-wider whitespace-nowrap">
+                              Select Questions
+                            </h2>
+                            <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md bg-gold-500/10 border border-gold-500/30 text-[10px] font-bold text-[#94703C] whitespace-nowrap">
+                              {selectedSubject} • {selectedClass}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 sm:gap-2">
+                            <button
+                              type="button"
+                              onClick={triggerAutoSelect}
+                              className="bg-surface-900 border border-gold-500/50 hover:bg-gold-500 hover:text-black text-gold-500 px-2.5 sm:px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-all group"
+                            >
+                              <Wand2 size={14} className="group-hover:scale-110 transition-transform" />
+                              <span className="text-[10px] font-black uppercase tracking-wider">Auto</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {}}
+                              className="bg-surface-900 border border-surface-700 hover:border-gold-500 text-theme-text-main px-2.5 sm:px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-all group"
+                            >
+                              <Fingerprint size={14} className="group-hover:scale-110 transition-transform text-gold-500" />
+                              <span className="text-[10px] font-black uppercase tracking-wider">Manual</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={clearCurrentTab}
+                              className="bg-surface-900 border border-surface-700 hover:border-red-500 text-red-400 px-2.5 sm:px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-all group"
+                            >
+                              <Eraser size={14} className="group-hover:scale-110 transition-transform" />
+                              <span className="text-[10px] font-black uppercase tracking-wider">Clear</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Single-Row Section Tabs */}
+                        <div className="flex gap-1.5 px-2.5 py-1.5 overflow-x-auto custom-scrollbar border-b border-surface-700/50">
                             {originalSections.map(s => {
                                const isMCQ = s.type.toUpperCase() === 'MCQ';
                                const partsMultiplier = (!isMCQ && s.subParts && s.subParts.length > 0) ? s.subParts.length : 1;
+                               const tabLabel = s.title || (s.firstPartPrefix ? `${s.firstPartPrefix} ${s.type}` : s.type);
                                return (
-                                <button key={s.id} onClick={() => { setActiveTabId(s.id); setSelectedTopicFilter('All'); }} className={`px-5 py-2.5 rounded-lg text-xs font-bold uppercase transition-all whitespace-pre-wrap flex items-center gap-2 border-2 ${activeTabId === s.id ? 'bg-gold-500 text-black border-gold-500 shadow-md scale-105' : 'bg-surface-800 text-theme-text-muted border-surface-700 hover:border-gold-500'}`}>
-                                  {s.title}
-                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-black ${activeTabId === s.id ? 'bg-black/20 text-black' : 'bg-surface-900 text-gold-500'}`}>
+                                <button
+                                  key={s.id}
+                                  type="button"
+                                  title={tabLabel}
+                                  onClick={() => { setActiveTabId(s.id); setSelectedTopicFilter('All'); }}
+                                  className={`px-3 py-1.5 rounded-lg text-[11px] font-bold uppercase transition-all whitespace-nowrap flex items-center gap-2 border shrink-0 ${activeTabId === s.id ? 'bg-gold-500 text-black border-gold-500 shadow-sm' : 'bg-surface-800 text-theme-text-muted border-surface-700 hover:border-gold-500'}`}
+                                >
+                                  <span className="max-w-[230px] truncate">{tabLabel}</span>
+                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-black tabular-nums ${activeTabId === s.id ? 'bg-black/20 text-black' : 'bg-surface-900 text-gold-500'}`}>
                                     { isMCQ ? (sectionSelections[s.id] || []).length : Math.floor((sectionSelections[s.id] || []).length / partsMultiplier) }/{s.questionCount}
                                   </span>
                                 </button>
                                )
                             })}
                         </div>
+
+                        {/* Compact Topic Filter Row */}
                         {activeSection && activeSection.type.toUpperCase() !== 'MCQ' && !(activeSection.subParts && activeSection.subParts.length > 0) && (
-                          <div className="bg-surface-900 border-b border-surface-700 p-2 overflow-x-auto custom-scrollbar flex items-center gap-2 no-scrollbar">
-                             <div className="flex items-center gap-2 px-3 text-gold-500/50 border-r border-surface-700 mr-1 shrink-0"><Tag size={14} /><span className="text-[10px] font-black uppercase tracking-tighter">Topics</span></div>
+                          <div className="bg-surface-900 px-2.5 py-1.5 overflow-x-auto custom-scrollbar flex items-center gap-1.5 no-scrollbar">
+                             <div className="flex items-center gap-1.5 px-2 text-gold-500/70 border-r border-surface-700 mr-0.5 shrink-0"><Tag size={12} /><span className="text-[10px] font-black uppercase tracking-tighter">Topics</span></div>
                              {currentSectionTopics.map(topic => {
                                const hasSelection = isTopicActiveInSelection(topic);
-                               return (<button key={topic} onClick={() => setSelectedTopicFilter(topic)} className={`px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase whitespace-nowrap transition-all border flex items-center gap-1.5 ${selectedTopicFilter === topic ? 'bg-gold-500 text-black border-gold-500' : hasSelection ? 'bg-emerald-100 text-emerald-800 border-emerald-300 hover:bg-emerald-200' : 'bg-surface-800 text-theme-text-muted border-surface-700 hover:border-gold-500'}`}>{hasSelection && <Check size={10} className="stroke-[4]" />}{topic}</button>);
+                               return (<button key={topic} onClick={() => setSelectedTopicFilter(topic)} className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase whitespace-nowrap transition-all border flex items-center gap-1 ${selectedTopicFilter === topic ? 'bg-gold-500 text-black border-gold-500' : hasSelection ? 'bg-emerald-100 text-emerald-800 border-emerald-300 hover:bg-emerald-200' : 'bg-surface-800 text-theme-text-muted border-surface-700 hover:border-gold-500'}`}>{hasSelection && <Check size={10} className="stroke-[4]" />}{topic}</button>);
                              })}
                           </div>
                         )}
-                        <div className="grid grid-cols-3 gap-2 p-2 bg-surface-800/95 backdrop-blur-md">
-                          <button onClick={triggerAutoSelect} className="bg-surface-900 border border-gold-500/50 hover:bg-gold-500 hover:text-black text-gold-500 p-2 rounded-lg flex flex-col items-center gap-1 transition-all group"><Wand2 size={18} className="group-hover:scale-110 transition-transform" /><span className="text-[9px] font-bold uppercase tracking-tighter">Auto</span></button>
-                          <button onClick={() => {}} className="bg-surface-900 border border-surface-700 hover:border-gold-500 text-theme-text-main p-2 rounded-lg flex flex-col items-center gap-1 transition-all group"><Fingerprint size={18} className="group-hover:scale-110 transition-transform text-gold-500" /><span className="text-[9px] font-bold uppercase tracking-tighter">Manual</span></button>
-                          <button onClick={clearCurrentTab} className="bg-surface-900 border border-surface-700 hover:border-red-500 text-red-400 p-2 rounded-lg flex flex-col items-center gap-1 transition-all group"><Eraser size={18} className="group-hover:scale-110 transition-transform" /><span className="text-[9px] font-bold uppercase tracking-tighter">Clear</span></button>
-                        </div>
                     </div>
 
-                    <div className="flex-grow overflow-y-auto p-4 space-y-4 custom-scrollbar bg-surface-900/20 pb-32">
+                    <div className="flex-grow min-h-0 overflow-y-auto px-3 sm:px-4 py-2.5 space-y-2 custom-scrollbar bg-surface-900/20 pb-6">
                         {isLoadingQuestions ? <div className="text-center py-10"><RefreshCw className="animate-spin mx-auto text-gold-500" size={32} /></div> : (
                             activeSection && (activeSection.subParts && activeSection.subParts.length > 0) && activeSection.type.toUpperCase() !== 'MCQ' ? (
-                                <div className="space-y-8">
+                                <div className="space-y-4">
                                     {Array.from({ length: activeSection.questionCount }).map((_, unitIdx) => (
-                                      <div key={unitIdx} className="animate-fadeIn bg-surface-800/50 border border-surface-700 rounded-2xl p-5 shadow-inner">
-                                        <div className="flex items-center gap-3 mb-4">
-                                          <div className="w-8 h-8 rounded-full bg-gold-500 flex items-center justify-center font-black text-black text-sm">
+                                      <div key={unitIdx} className="animate-fadeIn bg-surface-800/50 border border-surface-700 rounded-2xl p-3.5 sm:p-4 shadow-inner">
+                                        <div className="flex items-center gap-2.5 mb-2.5">
+                                          <div className="w-7 h-7 rounded-full bg-gold-500 flex items-center justify-center font-black text-black text-xs">
                                             {unitIdx + 1}
                                           </div>
-                                          <h3 className="text-sm font-black text-theme-text-main uppercase tracking-widest">Question Block</h3>
+                                          <h3 className="text-xs sm:text-sm font-black text-theme-text-main uppercase tracking-widest">Question Block</h3>
                                         </div>
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                           {activeSection.subParts!.map((part, pIdx) => (
                                             renderQuestionSlot(unitIdx, pIdx, part.label, part.type, part.specificChapters)
                                           ))}
@@ -2399,21 +2539,21 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                                     ))}
                                 </div>
                             ) : activeSection && activeSection.type.toUpperCase() === 'MCQ' && (activeSection.subParts && activeSection.subParts.length > 0) ? (
-                              <div className="space-y-6">
+                              <div className="space-y-4">
                                   {activeSection.subParts.map((part, pIdx) => {
                                       const selectionForSection = sectionSelections[activeTabId!] || [];
                                       let offset = 0;
                                       for(let j=0; j<pIdx; j++) offset += (activeSection.subParts![j].questionCount || 0);
                                       const partIds = selectionForSection.slice(offset, offset + (part.questionCount || 0));
                                       return (
-                                        <div key={pIdx} className="space-y-3 animate-fadeIn border-l-2 border-gold-500/20 pl-4 mb-8">
-                                          <div className="bg-surface-700/50 px-4 py-2 border-b border-gold-500/20 flex justify-between items-center rounded-xl">
-                                            <div className="flex items-center gap-2">
-                                              <span className="text-[10px] font-black uppercase text-gold-500 tracking-widest">{part.type} / {part.label.substring(0, 15)}...</span>
+                                        <div key={pIdx} className="space-y-2 animate-fadeIn border-l-2 border-gold-500/20 pl-3 mb-4">
+                                          <div className="bg-surface-700/50 px-3 py-1.5 border-b border-gold-500/20 flex justify-between items-center rounded-xl">
+                                            <div className="flex items-center gap-2 min-w-0">
+                                              <span className="text-[10px] font-black uppercase text-gold-500 tracking-widest shrink-0">{part.type}</span>
+                                              <span className="italic text-theme-text-muted text-[11px] truncate">— {part.label}</span>
                                             </div>
-                                            <span className="text-[9px] bg-gold-500 text-black px-2 py-0.5 rounded-full font-bold">{partIds.length} / {part.questionCount} Selected</span>
+                                            <span className="text-[9px] bg-gold-500 text-black px-2 py-0.5 rounded-full font-bold shrink-0">{partIds.length} / {part.questionCount} Selected</span>
                                           </div>
-                                          <div className="italic text-theme-text-muted text-[11px] px-4 py-1">{part.label}</div>
                                           {questionPool.filter(q => matchesType(q.type, part.type || activeSection.type)).map(q => {
                                               const isSelected = partIds.includes(q.id);
                                               return (
@@ -2434,12 +2574,12 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                                                       currentIds.splice(offset + partIds.length, 0, q.id);
                                                       setSectionSelections(prev => ({ ...prev, [activeTabId!]: currentIds }));
                                                     }
-                                                }} className={`p-3 rounded-xl border flex flex-col gap-2 cursor-pointer transition-all ${isSelected ? 'border-gold-500 bg-gold-500/10' : 'border-surface-700 bg-surface-800/40 hover:border-surface-500'}`}>
-                                                    <div className="flex items-start gap-3">
-                                                      {isSelected ? <CheckSquare className="text-gold-500 shrink-0 mt-0.5" size={22} /> : <Square className="text-theme-text-muted shrink-0 mt-0.5" size={22} />}
-                                                      <div className="flex-grow">
-                                                          <p className="text-[12px] text-theme-text-main font-medium whitespace-pre-wrap">{renderFormattedPreview(q.text)}</p>
-                                                          {q.textUrdu && <p className="text-[12px] text-right text-theme-text-muted font-urdu mt-2 whitespace-pre-wrap" dir="rtl">{renderFormattedPreview(q.textUrdu)}</p>}
+                                                }} className={`p-2.5 rounded-xl border flex flex-col gap-1.5 cursor-pointer transition-all ${isSelected ? 'border-gold-500 bg-gold-500/10' : 'border-surface-700 bg-surface-800/40 hover:border-surface-500'}`}>
+                                                    <div className="flex items-start gap-2.5">
+                                                      {isSelected ? <CheckSquare className="text-gold-500 shrink-0 mt-0.5" size={20} /> : <Square className="text-theme-text-muted shrink-0 mt-0.5" size={20} />}
+                                                      <div className="flex-grow min-w-0">
+                                                          <p className="text-[12px] sm:text-sm text-theme-text-main font-medium whitespace-pre-wrap leading-snug">{renderFormattedPreview(q.text)}</p>
+                                                          {q.textUrdu && <p className="text-[13px] text-right text-theme-text-muted font-urdu mt-1 whitespace-pre-wrap" dir="rtl">{renderFormattedPreview(q.textUrdu)}</p>}
                                                       </div>
                                                     </div>
                                                     {renderMCQOptionsSelection(q)}
@@ -2451,7 +2591,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                                    })}
                               </div>
                             ) : (
-                                <div className="space-y-3">
+                                <div className="space-y-2">
                                   {(() => {
                                     const filteredQuestions = questionPool.filter(q => {
                                       const typeMatch = activeSection && matchesType(q.type, activeSection.type);
@@ -2483,7 +2623,11 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
 
                                     return filteredQuestions.map(q => {
                                       const isSelected = activeTabId ? (sectionSelections[activeTabId] || []).includes(q.id) : false;
-                                      const isMCQ = q.type === 'MCQ' || matchesType(q.type, 'MCQ');
+                                      const hasObjectiveOptions =
+                                        q.type === 'MCQ' ||
+                                        matchesType(q.type, 'MCQ') ||
+                                        Boolean(q.options && q.options.length > 0) ||
+                                        Boolean(q.optionsUrdu && q.optionsUrdu.length > 0);
                                       return (
                                         <div key={q.id} onClick={() => {
                                             if (!activeTabId) return;
@@ -2494,20 +2638,20 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                                               if (activeSection && currentIds.length >= activeSection.questionCount) { alert("Selection Limit Reached"); return; }
                                               setSectionSelections(prev => ({ ...prev, [activeTabId]: [...currentIds, q.id] }));
                                             }
-                                        }} className={`p-3 rounded-xl border flex flex-col gap-2 cursor-pointer transition-all ${isSelected ? 'border-gold-500 bg-gold-500/10 shadow-sm' : 'border-surface-700 bg-surface-800/40 hover:border-surface-500'}`}>
-                                            <div className="flex items-start gap-3">
-                                              {isSelected ? <CheckSquare className="text-gold-500 shrink-0 mt-0.5" size={22} /> : <Square className="text-theme-text-muted shrink-0 mt-0.5" size={22} />}
-                                              <div className="flex-grow">
-                                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                        }} className={`p-2.5 sm:p-3 rounded-xl border flex flex-col gap-1.5 cursor-pointer transition-all ${isSelected ? 'border-gold-500 bg-gold-500/10 shadow-sm' : 'border-surface-700 bg-surface-800/40 hover:border-surface-500'}`}>
+                                            <div className="flex items-start gap-2.5">
+                                              {isSelected ? <CheckSquare className="text-gold-500 shrink-0 mt-0.5" size={20} /> : <Square className="text-theme-text-muted shrink-0 mt-0.5" size={20} />}
+                                              <div className="flex-grow min-w-0">
+                                                <div className={`grid grid-cols-1 ${q.textUrdu ? 'md:grid-cols-2' : ''} gap-3 items-start`}>
                                                   <div>
                                                     <p className="text-xs sm:text-sm text-theme-text-main leading-snug font-medium whitespace-pre-wrap">{renderFormattedPreview(q.text)}</p>
-                                                    {q.subtopic && <p className={`text-[8px] text-theme-text-muted mt-1 uppercase tracking-widest font-black border-t border-surface-700/50 pt-1 inline-block ${isUrduPaper ? 'font-urdu' : ''}`}>Topic: {renderFormattedPreview(q.subtopic)}</p>}
+                                                    {q.subtopic && <p className={`text-[8px] text-theme-text-muted mt-1 uppercase tracking-widest font-black border-t border-surface-700/50 pt-0.5 inline-block ${isUrduPaper ? 'font-urdu' : ''}`}>Topic: {renderFormattedPreview(q.subtopic)}</p>}
                                                   </div>
-                                                  {q.textUrdu && (<div className="border-t md:border-t-0 md:border-l border-surface-700/50 pt-2 md:pt-0 md:pl-4"><p className="text-lg text-right text-theme-text-main leading-relaxed font-urdu whitespace-pre-wrap" dir="rtl">{renderFormattedPreview(q.textUrdu)}</p></div>)}
+                                                  {q.textUrdu && (<div className="border-t md:border-t-0 md:border-l border-surface-700/50 pt-1.5 md:pt-0 md:pl-4"><p className="text-base sm:text-lg text-right text-theme-text-main leading-relaxed font-urdu whitespace-pre-wrap" dir="rtl">{renderFormattedPreview(q.textUrdu)}</p></div>)}
                                                 </div>
                                               </div>
                                             </div>
-                                            {isMCQ && renderMCQOptionsSelection(q)}
+                                            {hasObjectiveOptions && renderMCQOptionsSelection(q)}
                                         </div>
                                       );
                                     });
@@ -2519,18 +2663,18 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                 </div>
 
                 {swappingSlot && (
-                  <div className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-black/90 backdrop-blur-md animate-fadeIn">
-                     <div className="bg-surface-800 border-2 border-gold-500/50 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl animate-scaleIn">
-                        <div className="p-6 border-b border-surface-700">
+                  <div className="fixed inset-0 z-[150] flex items-center justify-center p-3 sm:p-5 bg-black/90 backdrop-blur-md animate-fadeIn">
+                     <div className="bg-surface-800 border-2 border-gold-500/50 rounded-2xl w-full max-w-5xl max-h-[88vh] flex flex-col shadow-2xl animate-scaleIn">
+                        <div className="px-5 py-3.5 border-b border-surface-700">
                            <div className="flex justify-between items-start">
                              <div>
-                                <h3 className="text-xl font-bold text-theme-text-main uppercase tracking-tighter">Choose Part Replacement</h3>
-                                <p className="text-xs text-theme-text-muted mt-1">Replacing Unit {swappingSlot.unitIndex + 1}, Part {String.fromCharCode(97 + swappingSlot.partIndex)}</p>
+                                <h3 className="text-lg sm:text-xl font-bold text-theme-text-main uppercase tracking-tighter">Choose Part Replacement</h3>
+                                <p className="text-xs text-theme-text-muted mt-0.5">Replacing Unit {swappingSlot.unitIndex + 1}, Part {String.fromCharCode(97 + swappingSlot.partIndex)}</p>
                              </div>
-                             <button onClick={() => setSwappingSlot(null)} className="p-2 text-theme-text-muted hover:text-[#0F172A]"><X size={24} /></button>
+                             <button onClick={() => setSwappingSlot(null)} className="p-1.5 text-theme-text-muted hover:text-[#0F172A]"><X size={22} /></button>
                            </div>
                         </div>
-                        <div className="flex-grow overflow-y-auto p-4 space-y-3 custom-scrollbar bg-surface-900/30">
+                        <div className="flex-grow overflow-y-auto p-3 sm:p-4 space-y-2.5 custom-scrollbar bg-surface-900/30">
                            {currentSwappingPool.length === 0 ? (
                              <div className="p-20 text-center text-theme-text-muted flex flex-col items-center">
                                <AlertTriangle size={48} className="opacity-20 mb-4" />
@@ -2541,7 +2685,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                                 const isAlreadyInSection = (sectionSelections[swappingSlot.sectionId] || []).includes(q.id);
                                 const isMCQ = q.type === 'MCQ' || matchesType(q.type, 'MCQ');
                                 return (
-                                  <div key={q.id} onClick={() => !isAlreadyInSection && swapQuestionPart(q.id)} className={`p-4 rounded-xl border transition-all ${isAlreadyInSection ? 'opacity-30 border-surface-700 cursor-not-allowed grayscale' : 'border-surface-700 bg-surface-800/60 cursor-pointer hover:border-gold-500 group shadow-md'}`}>
+                                  <div key={q.id} onClick={() => !isAlreadyInSection && swapQuestionPart(q.id)} className={`p-3 rounded-xl border transition-all ${isAlreadyInSection ? 'opacity-30 border-surface-700 cursor-not-allowed grayscale' : 'border-surface-700 bg-surface-800/60 cursor-pointer hover:border-gold-500 group shadow-md'}`}>
                                      <div className="flex items-start justify-between gap-4">
                                         <div className="flex-grow">
                                            <p className="text-[13px] text-theme-text-main leading-snug font-medium whitespace-pre-wrap">{renderFormattedPreview(q.text)}</p>
@@ -2589,18 +2733,18 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                     ref={previewOuterRef}
                     className="a4-preview-outer w-full mx-auto relative overflow-hidden print:overflow-visible"
                     style={{
-                      maxWidth: '794px',
+                      maxWidth: papersPerSheet === 2 ? '1123px' : '794px',
                       height: scaledHeight ? `${scaledHeight}px` : 'auto'
                     }}
                   >
                     <div
                       ref={previewScalerRef}
-                      className="a4-preview-scaler mx-auto shadow-2xl print:shadow-none transition-transform relative group/paper"
+                      className={`a4-preview-scaler mx-auto ${papersPerSheet === 2 ? '' : 'shadow-2xl'} print:shadow-none transition-transform relative group/paper`}
                       style={{
-                        width: '794px',
+                        width: papersPerSheet === 2 ? '1123px' : '794px',
                         minHeight: 'auto',
                         color: '#000000',
-                        backgroundColor: '#ffffff',
+                        backgroundColor: papersPerSheet === 2 ? 'transparent' : '#ffffff',
                         transform: previewScale < 1 ? `scale(${previewScale})` : 'none',
                         transformOrigin: 'top left'
                       }}

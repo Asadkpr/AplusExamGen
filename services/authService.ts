@@ -567,12 +567,29 @@ export const registerUser = async (userData: Omit<User, 'id' | 'createdAt' | 'pa
     if (normalizedEmail === 'admin' || normalizedEmail === ADMIN_EMAIL.toLowerCase()) {
       return { success: false, message: "This email is reserved for System Admin." };
     }
-    const userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, userData.password);
-    const firebaseUser = userCredential.user;
+
+    // Check if user already exists in Firestore users collection
+    const existing = await findUserByIdentifier(cleanEmail);
+    if (existing) {
+      return { success: false, message: "Email already registered." };
+    }
+
+    let firebaseUid = '';
+    try {
+      const userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, userData.password);
+      firebaseUid = userCredential.user.uid;
+    } catch (error: any) {
+      if (error.code === 'auth/email-already-in-use') {
+        // Orphan auth record from a previously deleted/inactive school account. Generate unique UID for Firestore profile.
+        firebaseUid = 'user-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+      } else {
+        throw error;
+      }
+    }
 
     const nowTs = Date.now();
     const newUser: User = {
-      id: firebaseUser.uid,
+      id: firebaseUid,
       name: userData.name.trim(),
       email: cleanEmail,
       mobile: cleanMobile,
@@ -592,7 +609,7 @@ export const registerUser = async (userData: Omit<User, 'id' | 'createdAt' | 'pa
 
     // Save detailed profile to Firestore with Fallback
     const saveProfile = async () => {
-      await setDoc(doc(db, "users", firebaseUser.uid), newUser);
+      await setDoc(doc(db, "users", firebaseUid), newUser);
     };
 
     try {

@@ -120,37 +120,19 @@ export const TeachersDirectory: React.FC<TeachersDirectoryProps> = ({ user, onBa
         getAllUsers(forceRefresh),
         getRecentPaperActivityMap(sinceMs).catch(() => ({} as Record<string, number>)),
       ]);
-      let cleanAll = all.filter(
+      const cleanAll = all.filter(
         (u: User) => u && u.email !== 'admin' && u.email !== 'admin@aplusexamgen.com' && u.id !== 'local-admin'
       );
 
-      // Automated Cleanup: If Auto-Purge is enabled, automatically purge 3+ month inactive schools and their papers
-      if (localStorage.getItem('aplus_auto_purge_inactive') === 'true') {
-        const now = Date.now();
-        const autoDeleteIds: string[] = [];
-        for (const u of cleanAll) {
-          if (!isSchoolActiveWithin3Months(u, activityMap || {}, now)) {
-            autoDeleteIds.push(u.id);
-          }
-        }
-        if (autoDeleteIds.length > 0) {
-          const { deletedUsers, deletedPapers } = await deleteUsersPermanentlyBulk(autoDeleteIds);
-          if (deletedUsers > 0) {
-            const delSet = new Set(autoDeleteIds);
-            cleanAll = cleanAll.filter(u => !delSet.has(u.id));
-            showToast(
-              'success',
-              `Auto-Purge Active: ${deletedUsers} school(s) inactive for 3+ months and ${deletedPapers} saved paper(s) automatically deleted.`
-            );
-          }
-        }
-      }
+      // Keep ONLY active schools so the page opens instantly and displays exclusively active schools
+      const now = Date.now();
+      const activeSchools = cleanAll.filter(u => isSchoolActiveWithin3Months(u, activityMap || {}, now));
 
-      setRegisteredUsers(cleanAll);
+      setRegisteredUsers(activeSchools);
       setRecentPaperMap(activityMap || {});
       setSelectedIds(new Set());
-      setTotalUsersCount(cleanAll.length);
-      syncService.setExactSchoolCount(cleanAll.length);
+      setTotalUsersCount(activeSchools.length);
+      syncService.setExactSchoolCount(activeSchools.length);
     } catch (e) {
       console.error('Failed to load all schools:', e);
     } finally {

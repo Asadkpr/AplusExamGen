@@ -5,7 +5,12 @@ import { CLASSES, SUBJECTS_BY_CLASS, CARD_COLORS } from '../constants';
 import { getSubjects, addSubject, deleteSubject, renameSubject } from '../services/subjectService';
 import { getChapters, addChapter, deleteChapter, renameChapter } from '../services/chapterService';
 import { saveUploadedChapterContent } from '../services/questionService';
-import { getQuestionTypesForSubject, canonicalizeTypeForDisplay } from '../services/questionTypeService';
+import {
+  getAdminSubjectTypes,
+  registerQuestionTypes,
+  canonicalizeTypeForDisplay,
+  deduplicateTypes
+} from '../services/questionTypeService';
 import { useBackHandler, pushBackGuard } from '../services/backNavigationService';
 import { GoogleGenAI } from "@google/genai";
 import * as XLSX from 'xlsx';
@@ -523,60 +528,93 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
 
           const subtopicName = rawSubtopic || 'General';
           
+          const cleanedTypeStr = typeStr.replace(/\s+/g, ' ').trim();
           let normalizedType = 'MCQ';
-          const upperType = typeStr.toUpperCase();
-          const baseTypes = ['MCQ', 'SHORT', 'LONG', 'NUMERICAL', 'ESSAY', 'TRANSLATION'];
-          const allValidTypes = [...baseTypes, ...ENGLISH_SUBTYPES.map(s => s.toUpperCase())];
-          
-          if (allValidTypes.includes(upperType)) {
-             normalizedType = upperType;
-             const matchSubtype = ENGLISH_SUBTYPES.find(s => s.toUpperCase() === upperType);
-             if (matchSubtype) normalizedType = matchSubtype;
-          } else if (['MCQS', 'OBJECTIVE', 'MULTIPLE CHOICE'].includes(upperType)) {
-             normalizedType = 'MCQ';
-          } else if (['SQ', 'SQS', 'SHORT QUESTION', 'SHORT QUESTIONS'].includes(upperType)) {
-             normalizedType = 'SHORT';
-          } else if (['LQ', 'LQS', 'LONG QUESTION', 'LONG QUESTIONS', 'DETAILED'].includes(upperType)) {
-             normalizedType = 'LONG';
-          } else if (isEnglish) {
-             const lowerTypeStr = typeStr.toLowerCase();
-             if (lowerTypeStr.includes('verb')) normalizedType = 'Verb';
-             else if (lowerTypeStr.includes('spell')) normalizedType = 'Spelling';
-             else if (lowerTypeStr.includes('mean') || lowerTypeStr.includes('synonym')) normalizedType = 'Meaning';
-             else if (lowerTypeStr.includes('gram')) normalizedType = 'Grammar';
-             else if (lowerTypeStr.includes('trans')) normalizedType = 'Translate';
-             else if (lowerTypeStr.includes('summ')) normalizedType = 'Summary';
-             else if (lowerTypeStr.includes('para')) normalizedType = 'Paraphrase';
-             else if (lowerTypeStr.includes('idiom') || lowerTypeStr.includes('phrase')) normalizedType = 'Idioms';
-             else if (lowerTypeStr.includes('lett')) normalizedType = 'Letter';
-             else if (lowerTypeStr.includes('stor')) normalizedType = 'Story';
-             else if (lowerTypeStr.includes('essay')) normalizedType = 'Essay';
-             else if (lowerTypeStr.includes('dial')) normalizedType = 'Dialogue';
-             else if (lowerTypeStr.includes('pass')) normalizedType = 'Passage';
-             else if (lowerTypeStr.includes('sent')) normalizedType = 'Sentences';
-             else if (lowerTypeStr.includes('alter')) normalizedType = 'Alternate';
-             else if (lowerTypeStr.includes('voice')) normalizedType = 'Voice';
-             else normalizedType = typeStr || 'MCQ';
+          const upperType = cleanedTypeStr.toUpperCase();
+          const lowerTypeStr = cleanedTypeStr.toLowerCase();
+
+          // Exact canonical aliases only — NEVER use substring `.includes()` so brand-new custom types
+          // (e.g. "Comprehension Passage", "Phrasal Verbs", "Translate passage to English", "Fill in the Blanks")
+          // are preserved exactly as uploaded and registered into the system!
+          const englishExactAliasMap: Record<string, string> = {
+            'verb': 'Verb',
+            'verbs': 'Verb',
+            'form of verb': 'Verb',
+            'correct form of verb': 'Verb',
+            'spelling': 'Spelling',
+            'spellings': 'Spelling',
+            'correct spelling': 'Spelling',
+            'meaning': 'Meaning',
+            'meanings': 'Meaning',
+            'synonym': 'Meaning',
+            'synonyms': 'Meaning',
+            'grammar': 'Grammar',
+            'translate': 'Translate',
+            'translation': 'Translation',
+            'translate passage in urdu': 'Translate passage In urdu',
+            'translate passage to english': 'Translate passage to English',
+            'urdutranslation': 'UrduTranslation',
+            'urdu translation': 'UrduTranslation',
+            'summary': 'Summary',
+            'summaries': 'Summary',
+            'paraphrase': 'Paraphrase',
+            'paraphrasing': 'Paraphrase',
+            'idiom': 'Idioms',
+            'idioms': 'Idioms',
+            'letter': 'Letter',
+            'letters': 'Letter',
+            'application': 'Application',
+            'applications': 'Application',
+            'story': 'Story',
+            'stories': 'Story',
+            'essay': 'Essay',
+            'essays': 'Essay',
+            'paragraph': 'Paragraph',
+            'paragraphs': 'Paragraph',
+            'narration': 'Narration',
+            'narrations': 'Narration',
+            'dialogue': 'Dialogue',
+            'dialogues': 'Dialogue',
+            'passage': 'Passage',
+            'passages': 'Passage',
+            'sentence': 'Sentences',
+            'sentences': 'Sentences',
+            'alternate': 'Alternate',
+            'voice': 'Voice',
+            'punctuation': 'Punctuation',
+            'pair of words': 'Pair of Words',
+            'pairs of words': 'Pair of Words'
+          };
+
+          if (
+            ['mcq', 'mcqs', 'm.c.q', 'm.c.qs', 'objective', 'objective type', 'multiple choice', 'multiple choice question', 'multiple choice questions', 'معروضی', 'معروضی سوالات', 'کثیر الانتخابی', 'کثیرالانتخابی'].includes(lowerTypeStr)
+          ) {
+            normalizedType = 'MCQ';
+          } else if (
+            ['short', 'shorts', 'sq', 'sqs', 's.q', 's.q.s', 'short q', 'short qs', 'short question', 'short questions', 'short answer', 'short answers', 'مختصر', 'مختصر سوال', 'مختصر سوالات', 'مختصر جوابات'].includes(lowerTypeStr)
+          ) {
+            normalizedType = 'SHORT';
+          } else if (
+            ['long', 'longs', 'lq', 'lqs', 'l.q', 'l.q.s', 'long q', 'long qs', 'long question', 'long questions', 'long answer', 'long answers', 'detailed', 'detailed question', 'detailed questions', 'تفصیلی', 'تفصیلی سوال', 'تفصیلی سوالات'].includes(lowerTypeStr)
+          ) {
+            normalizedType = 'LONG';
+          } else if (
+            ['num', 'numerical', 'numericals', 'numerical problem', 'numerical problems', 'حسابی', 'حسابی سوالات', 'عددی', 'عددی سوالات'].includes(lowerTypeStr)
+          ) {
+            normalizedType = 'NUMERICAL';
+          } else if (isEnglish && englishExactAliasMap[lowerTypeStr]) {
+            normalizedType = englishExactAliasMap[lowerTypeStr];
+          } else if (upperType === 'ESSAY' || upperType === 'TRANSLATION') {
+            normalizedType = isEnglish ? (englishExactAliasMap[lowerTypeStr] || cleanedTypeStr) : upperType;
           } else {
-             const lowerTypeStr = typeStr.toLowerCase().trim();
-             if (
-               ['short', 'sq', 'sqs', 'short q', 'short qs', 'short question', 'short questions', 'short answer', 'short answers', 'مختصر', 'مختصر سوال', 'مختصر سوالات', 'مختصر جوابات'].includes(lowerTypeStr) ||
-               /^short\s+(q|qs|question|questions|answer|answers)\b/i.test(lowerTypeStr)
-             ) normalizedType = 'SHORT';
-             else if (
-               ['long', 'lq', 'lqs', 'long q', 'long qs', 'long question', 'long questions', 'long answer', 'long answers', 'detailed', 'detailed question', 'detailed questions', 'تفصیلی', 'تفصیلی سوال', 'تفصیلی سوالات'].includes(lowerTypeStr) ||
-               /^(long|detailed)\s+(q|qs|question|questions|answer|answers)\b/i.test(lowerTypeStr)
-             ) normalizedType = 'LONG';
-             else if (
-               ['mcq', 'mcqs', 'objective', 'multiple choice', 'multiple choice questions', 'معروضی', 'معروضی سوالات', 'کثیر الانتخابی'].includes(lowerTypeStr) ||
-               /^mcqs?\b/i.test(lowerTypeStr)
-             ) normalizedType = 'MCQ';
-             else if (
-               ['num', 'numerical', 'numericals', 'numerical problem', 'numerical problems', 'حسابی', 'حسابی سوالات'].includes(lowerTypeStr)
-             ) normalizedType = 'NUMERICAL';
-             else normalizedType = typeStr || 'MCQ';
+            // Preserve brand-new or subject-specific custom types cleanly with original casing
+            normalizedType = cleanedTypeStr || 'MCQ';
           }
           
+          if (isEnglish && (lowerTypeStr === 'paragraph' || lowerTypeStr === 'paragraphs' || lowerTypeStr.includes('paragraph'))) {
+            normalizedType = 'Paragraph';
+          }
+
           const type = normalizedType as QuestionType;
           
           if (isEnglish && type === 'Paraphrase') {
@@ -640,10 +678,13 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
       setLatexValidationErrors(collectedLatexErrors);
       setInvalidQuestionIds(badIds);
 
-      // Identify any brand-new question types that will be auto-saved to the database on upload
+      // Identify any brand-new question types for THIS subject that will be auto-saved to the database on upload
       try {
-        const existingTypes = await getQuestionTypesForSubject(selectedSubject, false);
+        const existingTypes = await getAdminSubjectTypes(selectedSubject, true);
         const existingLower = new Set(existingTypes.map(t => t.toLowerCase()));
+        if (isEnglish) {
+          ['verb', 'spelling', 'meaning', 'grammar'].forEach(st => existingLower.add(st));
+        }
         const seenNew = new Set<string>();
         const freshTypes: string[] = [];
         for (const q of questions) {
@@ -662,13 +703,26 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
     }
   };
 
-  const handleRemoveInvalidQuestions = () => {
+  const handleRemoveInvalidQuestions = async () => {
     const validQuestions = parsedQuestions.filter(q => !invalidQuestionIds.has(q.id));
     const remainingSubtopics = Array.from(new Set(validQuestions.map(q => q.subtopic || 'General'))).map(name => ({ id: name, name }));
     setParsedQuestions(validQuestions);
     setParsedSubtopics(remainingSubtopics);
     setLatexValidationErrors([]);
     setInvalidQuestionIds(new Set());
+    try {
+      const existingTypes = await getAdminSubjectTypes(selectedSubject, false);
+      const existingLower = new Set(existingTypes.map(t => t.toLowerCase()));
+      if (isEnglish) {
+        ['verb', 'spelling', 'meaning', 'grammar'].forEach(st => existingLower.add(st));
+      }
+      const freshTypes = deduplicateTypes(
+        validQuestions
+          .map(q => canonicalizeTypeForDisplay(q.type, isEnglish))
+          .filter(t => t && !existingLower.has(t.toLowerCase()))
+      );
+      setDetectedNewTypes(freshTypes);
+    } catch (_) {}
   };
 
   const hasExplicitLatexOrTable = (q: Question): boolean => {
@@ -761,8 +815,10 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
 
         const success = await saveUploadedChapterContent(selectedChapter.id, selectedSubject, selectedClass, finalQuestions, parsedSubtopics);
         if (success) { 
+          const uploadedTypes = deduplicateTypes(finalQuestions.map(q => String(q.type || '').trim()).filter(Boolean));
+          const newlyRegistered = await registerQuestionTypes(selectedSubject.trim(), uploadedTypes).catch(() => [] as string[]);
           setParsedCount(finalQuestions.length); 
-          setSavedNewTypes(detectedNewTypes);
+          setSavedNewTypes(deduplicateTypes([...detectedNewTypes, ...newlyRegistered]));
           setUploadSuccess(true); 
           await loadChapters(selectedSubject, selectedClass); 
         } else {

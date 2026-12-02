@@ -16,8 +16,9 @@ export const DEFAULT_PREDEFINED_TYPES: string[] = [
 ];
 
 export const DEFAULT_ENGLISH_TYPES: string[] = [
-  'MCQ', 'Short', 'Long', 'Translate', 'Summary', 'Idioms', 'Essay', 'Passage', 'Sentences',
-  'Alternate', 'Voice', 'Paraphrase', 'Letter', 'Story', 'Dialogue'
+  'MCQ', 'Short', 'Long', 'Translate', 'Translate passage to English', 'Summary', 'Paraphrase',
+  'Idioms', 'Pair of words', 'Essay', 'Paragraph', 'Passage', 'Sentences',
+  'Alternate', 'Voice', 'Punctuation', 'Letter', 'Application', 'Story', 'Dialogue'
 ];
 
 export const DEFAULT_ENGLISH_MCQ_SUBTYPES: string[] = ['Verb', 'Spelling', 'Meaning', 'Grammar'];
@@ -135,20 +136,37 @@ export const getStoredQuestionTypes = async (forceRefresh: boolean = false): Pro
     const snap = await withTimeout(getDoc(docRef), 6000);
     if (snap.exists()) {
       const raw = snap.data() as Partial<StoredQuestionTypesDoc>;
-      const cloudDoc: StoredQuestionTypesDoc = {
-        globalTypes: deduplicateTypes(Array.isArray(raw.globalTypes) ? raw.globalTypes : []),
-        bySubject: {},
-        updatedAt: Number(raw.updatedAt || Date.now())
-      };
+      const mergedBySubject: Record<string, string[]> = {};
+
+      if (localData.bySubject && typeof localData.bySubject === 'object') {
+        Object.entries(localData.bySubject).forEach(([k, arr]) => {
+          const normKey = normalizeSubjectKey(k);
+          if (normKey && Array.isArray(arr)) {
+            mergedBySubject[normKey] = deduplicateTypes(arr);
+          }
+        });
+      }
 
       if (raw.bySubject && typeof raw.bySubject === 'object') {
         Object.entries(raw.bySubject).forEach(([k, arr]) => {
           const normKey = normalizeSubjectKey(k);
           if (normKey && Array.isArray(arr)) {
-            cloudDoc.bySubject[normKey] = deduplicateTypes(arr);
+            mergedBySubject[normKey] = deduplicateTypes([
+              ...(mergedBySubject[normKey] || []),
+              ...arr
+            ]);
           }
         });
       }
+
+      const cloudDoc: StoredQuestionTypesDoc = {
+        globalTypes: deduplicateTypes([
+          ...(Array.isArray(raw.globalTypes) ? raw.globalTypes : []),
+          ...(localData.globalTypes || [])
+        ]),
+        bySubject: mergedBySubject,
+        updatedAt: Math.max(Number(raw.updatedAt || 0), Number(localData.updatedAt || 0), Date.now())
+      };
 
       cachedTypesDoc = cloudDoc;
       lastFetchTime = Date.now();
@@ -164,6 +182,257 @@ export const getStoredQuestionTypes = async (forceRefresh: boolean = false): Pro
   return localData;
 };
 
+const URDU_ONLY_TYPES = new Set([
+  'تشریح اشعار',
+  'سیاق و سباق کے حوالے سے تشریح',
+  'سبق کا خلاصہ',
+  'نظم کا مرکزی خیال',
+  'مکالمہ',
+  'درخواست',
+  'تلخیص نگاری',
+  'الفاظ معنی'
+]);
+
+const ISLAMIAT_ONLY_TYPES = new Set([
+  'آیات کا ترجمہ',
+  'احادیث کی تشریح'
+]);
+
+const ENGLISH_COMPOSITION_ONLY_TYPES = new Set([
+  'letter',
+  'application',
+  'story',
+  'dialogue',
+  'punctuation',
+  'pair of words',
+  'translate',
+  'translation',
+  'translate passage in urdu',
+  'translate passage to english',
+  'urdutranslation',
+  'urdu translation',
+  'essay',
+  'paragraph',
+  'narration',
+  'summary',
+  'paraphrase',
+  'idioms',
+  'passage',
+  'sentences',
+  'alternate',
+  'voice',
+  'verb',
+  'spelling',
+  'meaning',
+  'grammar'
+]);
+
+const hasUrduScript = (text: string): boolean => /[\u0600-\u06FF]/.test(text || '');
+
+const isUrduSubjectName = (subject: string): boolean => {
+  const s = normalizeSubjectKey(subject);
+  return s.includes('urdu') || s.includes('اردو');
+};
+
+const isIslamiatOrQuranSubjectName = (subject: string): boolean => {
+  const s = normalizeSubjectKey(subject);
+  return (
+    s.includes('islam') ||
+    s.includes('quran') ||
+    s.includes('ترجم') ||
+    s.includes('اسلام') ||
+    s.includes('قرآن')
+  );
+};
+
+const isNumericalSubjectName = (subject: string): boolean => {
+  const s = normalizeSubjectKey(subject);
+  return (
+    s.includes('physic') ||
+    s.includes('chem') ||
+    s.includes('math') ||
+    s.includes('stat') ||
+    s.includes('account') ||
+    s.includes('حساب') ||
+    s.includes('ریاضی') ||
+    s.includes('شماریات')
+  );
+};
+
+/**
+ * Detects the legacy hardcoded 6-item default array stamped on older chapters before dynamic types.
+ */
+export const isLegacyDefaultChapterTypes = (types?: string[]): boolean => {
+  if (!Array.isArray(types) || types.length !== 6) return false;
+  const legacy = ['MCQ', 'SHORT', 'LONG', 'NUMERICAL', 'ESSAY', 'TRANSLATION'];
+  return legacy.every((t, idx) => String(types[idx] || '').trim().toUpperCase() === t);
+};
+
+/**
+ * Extracts clean chapter-level types, ignoring the old hardcoded 6-item fallback on empty chapters
+ * while preserving ALL real/custom uploaded types on chapters.
+ */
+export const extractCleanChapterTypes = (
+  chapters: { availableQuestionTypes?: string[] }[],
+  subject: string
+): string[] => {
+  const collected: string[] = [];
+  for (const ch of chapters || []) {
+    const list = ch?.availableQuestionTypes;
+    if (!Array.isArray(list) || list.length === 0) continue;
+    if (isLegacyDefaultChapterTypes(list)) {
+      collected.push(...list.filter(t => isTypeValidForSubject(t, subject)));
+    } else {
+      collected.push(...list);
+    }
+  }
+  return deduplicateTypes(collected);
+};
+
+/**
+ * Returns ONLY the clean default question types that belong to a specific subject
+ * (never mixing Urdu, Islamiat, English, and Numerical types across unrelated subjects).
+ */
+export const getStrictSubjectDefaultTypes = (subject: string): string[] => {
+  if (isEnglishSubjectName(subject)) {
+    return [...DEFAULT_ENGLISH_TYPES];
+  }
+  if (isUrduSubjectName(subject)) {
+    return [
+      'MCQ', 'Short', 'Long',
+      'تشریح اشعار', 'سیاق و سباق کے حوالے سے تشریح', 'سبق کا خلاصہ',
+      'نظم کا مرکزی خیال', 'مکالمہ', 'درخواست', 'تلخیص نگاری', 'الفاظ معنی'
+    ];
+  }
+  if (isIslamiatOrQuranSubjectName(subject)) {
+    return ['MCQ', 'Short', 'Long', 'آیات کا ترجمہ', 'احادیث کی تشریح'];
+  }
+  if (isNumericalSubjectName(subject)) {
+    return ['MCQ', 'Short', 'Long', 'Numerical'];
+  }
+  return ['MCQ', 'Short', 'Long'];
+};
+
+/**
+ * Guards against legacy cross-subject types leaking from shared caches into a subject's dropdown.
+ */
+export const isTypeValidForSubject = (rawType: string, subject: string): boolean => {
+  const clean = String(rawType || '').trim();
+  if (!clean) return false;
+  const lower = clean.toLowerCase();
+
+  if (isEnglishSubjectName(subject)) {
+    if (hasUrduScript(clean)) return false;
+    if (lower === 'numerical' || lower === 'numericals') return false;
+    return true;
+  }
+
+  if (isUrduSubjectName(subject)) {
+    if (ENGLISH_COMPOSITION_ONLY_TYPES.has(lower)) return false;
+    if (lower === 'numerical' || lower === 'numericals') return false;
+    if (ISLAMIAT_ONLY_TYPES.has(clean)) return false;
+    return true;
+  }
+
+  if (isIslamiatOrQuranSubjectName(subject)) {
+    if (ENGLISH_COMPOSITION_ONLY_TYPES.has(lower)) return false;
+    if (lower === 'numerical' || lower === 'numericals') return false;
+    if (URDU_ONLY_TYPES.has(clean)) return false;
+    return true;
+  }
+
+  // Science, Math, Computer, Pak Studies, Arts, etc.
+  if (ENGLISH_COMPOSITION_ONLY_TYPES.has(lower)) return false;
+  if (URDU_ONLY_TYPES.has(clean) || ISLAMIAT_ONLY_TYPES.has(clean)) return false;
+  if (!isNumericalSubjectName(subject) && (lower === 'numerical' || lower === 'numericals')) {
+    return false;
+  }
+  return true;
+};
+
+/**
+ * Synchronous helper returning ONLY stored DB types registered specifically for `subject`.
+ * All types explicitly stored in `bySubject[subject]` are preserved (including any custom/new admin uploads).
+ */
+export const getCachedStrictSubjectTypesSync = (subject: string): string[] => {
+  const isEnglish = isEnglishSubjectName(subject);
+  const subjectKey = normalizeSubjectKey(subject);
+  const stored = cachedTypesDoc || readLocalStoredTypes();
+  const subjectStored = subjectKey ? (stored.bySubject[subjectKey] || []) : [];
+
+  return deduplicateTypes(
+    subjectStored
+      .map(t => canonicalizeTypeForDisplay(t, isEnglish))
+      .filter(t => Boolean(t) && t.toUpperCase() !== 'OTHER')
+  );
+};
+
+/**
+ * Async helper returning ONLY stored DB types registered specifically for `subject`.
+ * All types explicitly stored in `bySubject[subject]` are preserved (including any custom/new admin uploads).
+ */
+export const getStrictSubjectTypes = async (
+  subject: string,
+  forceRefresh: boolean = false
+): Promise<string[]> => {
+  const stored = await getStoredQuestionTypes(forceRefresh);
+  const isEnglish = isEnglishSubjectName(subject);
+  const subjectKey = normalizeSubjectKey(subject);
+  const subjectStored = subjectKey ? (stored.bySubject[subjectKey] || []) : [];
+
+  return deduplicateTypes(
+    subjectStored
+      .map(t => canonicalizeTypeForDisplay(t, isEnglish))
+      .filter(t => Boolean(t) && t.toUpperCase() !== 'OTHER')
+  );
+};
+
+/**
+ * Synchronous helper for Admin Pattern Builder & Upload detection:
+ * Strictly THIS subject's clean defaults + THIS subject's stored DB types + optional extra chapter/pattern types.
+ * Never mixes unrelated subjects' defaults or other subjects' globalTypes.
+ */
+export const getAdminSubjectTypesSync = (
+  subject: string,
+  extraTypes: string[] = []
+): string[] => {
+  const isEnglish = isEnglishSubjectName(subject);
+  const baseDefaults = getStrictSubjectDefaultTypes(subject);
+  const subjectStored = getCachedStrictSubjectTypesSync(subject);
+  const normalizedExtras = extraTypes
+    .map(t => canonicalizeTypeForDisplay(t, isEnglish))
+    .filter(t => Boolean(t) && t.toUpperCase() !== 'OTHER');
+
+  return deduplicateTypes([
+    ...baseDefaults,
+    ...subjectStored,
+    ...normalizedExtras
+  ]);
+};
+
+/**
+ * Async helper for Admin Pattern Builder & Upload detection:
+ * Strictly THIS subject's clean defaults + THIS subject's stored DB types + optional extra chapter/pattern types.
+ */
+export const getAdminSubjectTypes = async (
+  subject: string,
+  forceRefresh: boolean = false,
+  extraTypes: string[] = []
+): Promise<string[]> => {
+  const isEnglish = isEnglishSubjectName(subject);
+  const baseDefaults = getStrictSubjectDefaultTypes(subject);
+  const subjectStored = await getStrictSubjectTypes(subject, forceRefresh);
+  const normalizedExtras = extraTypes
+    .map(t => canonicalizeTypeForDisplay(t, isEnglish))
+    .filter(t => Boolean(t) && t.toUpperCase() !== 'OTHER');
+
+  return deduplicateTypes([
+    ...baseDefaults,
+    ...subjectStored,
+    ...normalizedExtras
+  ]);
+};
+
 /**
  * Synchronous helper returning cached types (or localStorage) merged with subject defaults
  * so UI dropdowns never flicker while async refresh completes.
@@ -172,43 +441,19 @@ export const getCachedQuestionTypesForSubjectSync = (
   subject: string,
   extraTypes: string[] = []
 ): string[] => {
-  const isEnglish = isEnglishSubjectName(subject);
-  const subjectKey = normalizeSubjectKey(subject);
-  const stored = cachedTypesDoc || readLocalStoredTypes();
-  const baseDefaults = isEnglish ? DEFAULT_ENGLISH_TYPES : DEFAULT_PREDEFINED_TYPES;
-  const subjectStored = subjectKey ? (stored.bySubject[subjectKey] || []) : [];
-  const normalizedExtras = extraTypes.map(t => canonicalizeTypeForDisplay(t, isEnglish)).filter(Boolean);
-
-  return deduplicateTypes([
-    ...baseDefaults,
-    ...subjectStored,
-    ...stored.globalTypes,
-    ...normalizedExtras
-  ]);
+  return getAdminSubjectTypesSync(subject, extraTypes);
 };
 
 /**
  * Returns the complete list of question types for a subject:
- * Default Subject Types + Subject's Stored DB Types + Global Stored DB Types + Optional Live Pool Types.
+ * Strict Subject Defaults + Subject's Stored DB Types + Optional Live Pool/Chapter Types.
  */
 export const getQuestionTypesForSubject = async (
   subject: string,
   forceRefresh: boolean = false,
   extraTypes: string[] = []
 ): Promise<string[]> => {
-  const stored = await getStoredQuestionTypes(forceRefresh);
-  const isEnglish = isEnglishSubjectName(subject);
-  const subjectKey = normalizeSubjectKey(subject);
-  const baseDefaults = isEnglish ? DEFAULT_ENGLISH_TYPES : DEFAULT_PREDEFINED_TYPES;
-  const subjectStored = subjectKey ? (stored.bySubject[subjectKey] || []) : [];
-  const normalizedExtras = extraTypes.map(t => canonicalizeTypeForDisplay(t, isEnglish)).filter(Boolean);
-
-  return deduplicateTypes([
-    ...baseDefaults,
-    ...subjectStored,
-    ...stored.globalTypes,
-    ...normalizedExtras
-  ]);
+  return getAdminSubjectTypes(subject, forceRefresh, extraTypes);
 };
 
 /**
@@ -244,7 +489,7 @@ export const getAllKnownQuestionTypes = async (
  * into Firestore `visibility_settings/custom_question_types` (both subject-specific and global)
  * as well as localStorage & memory cache.
  *
- * Returns the list of newly discovered types that were added to the database.
+ * Returns the list of newly discovered types that were added to the database for this subject.
  */
 export const registerQuestionTypes = async (
   subject: string,
@@ -257,13 +502,13 @@ export const registerQuestionTypes = async (
 
   const isEnglish = isEnglishSubjectName(subject);
   const subjectKey = normalizeSubjectKey(subject);
-  const baseDefaultsForSubject = isEnglish
-    ? [...DEFAULT_ENGLISH_TYPES, ...DEFAULT_ENGLISH_MCQ_SUBTYPES]
-    : DEFAULT_PREDEFINED_TYPES;
+  const subjectStrictDefaults = isEnglish
+    ? [...getStrictSubjectDefaultTypes(subject), ...DEFAULT_ENGLISH_MCQ_SUBTYPES]
+    : getStrictSubjectDefaultTypes(subject);
   const allDefaultsLower = new Set(
     [...DEFAULT_PREDEFINED_TYPES, ...DEFAULT_ENGLISH_TYPES, ...DEFAULT_ENGLISH_MCQ_SUBTYPES].map(t => t.toLowerCase())
   );
-  const subjectDefaultsLower = new Set(baseDefaultsForSubject.map(t => t.toLowerCase()));
+  const subjectDefaultsLower = new Set(subjectStrictDefaults.map(t => t.toLowerCase()));
 
   // Load latest from cloud/cache before merging so we never overwrite another admin's types
   const current = await getStoredQuestionTypes(true);
@@ -351,7 +596,8 @@ export const registerQuestionTypes = async (
 
 /**
  * Normalizes standard question type aliases without falsely collapsing distinct
- * custom multi-word types (e.g., "Short Notes" stays "SHORT NOTES", not "SHORT").
+ * custom multi-word types (e.g., "Short Notes" stays "SHORT NOTES", not "SHORT";
+ * "Translate passage to English" stays distinct from "Translate").
  */
 export const normalizeTypeKey = (t: string): string => {
   const upper = (t || '').toUpperCase().trim().replace(/\s+/g, ' ');
@@ -377,20 +623,30 @@ export const normalizeTypeKey = (t: string): string => {
     'PROBLEM', 'PROBLEMS', 'حسابی', 'حسابی سوالات', 'عددی', 'عددی سوالات'
   ].includes(upper)) return 'NUMERICAL';
   if (['TRANSLATE', 'TRANSLATION', 'ترجمہ'].includes(upper)) return 'TRANSLATION';
+  if (['URDUTRANSLATION', 'URDU TRANSLATION', 'TRANSLATE PASSAGE TO ENGLISH', 'TRANSLATE INTO ENGLISH'].includes(upper)) return 'URDUTRANSLATION';
   if (['SUMMARY', 'SUMMARIES', 'خلاصہ'].includes(upper)) return 'SUMMARY';
+  if (['PARAPHRASE', 'PARAPHRASING'].includes(upper)) return 'PARAPHRASE';
   if (['ESSAY', 'ESSAYS', 'مضمون'].includes(upper)) return 'ESSAY';
+  if (['PARAGRAPH', 'PARAGRAPHS'].includes(upper)) return 'PARAGRAPH';
+  if (['NARRATION', 'NARRATIONS', 'DIRECT INDIRECT', 'DIRECT/INDIRECT', 'DIRECT AND INDIRECT'].includes(upper)) return 'NARRATION';
   if (['LETTER', 'LETTERS', 'خط'].includes(upper)) return 'LETTER';
   if (['APPLICATION', 'APPLICATIONS', 'درخواست'].includes(upper)) return 'APPLICATION';
   if (['STORY', 'STORIES', 'کہانی'].includes(upper)) return 'STORY';
   if (['DIALOGUE', 'DIALOGUES', 'مکالمہ'].includes(upper)) return 'DIALOGUE';
   if (['IDIOM', 'IDIOMS', 'محاورات'].includes(upper)) return 'IDIOMS';
   if (['PAIR', 'PAIRS', 'PAIR OF WORDS', 'PAIRS OF WORDS'].includes(upper)) return 'PAIR OF WORDS';
+  if (['SENTENCE', 'SENTENCES'].includes(upper)) return 'SENTENCES';
+  if (['PASSAGE', 'PASSAGES'].includes(upper)) return 'PASSAGE';
+  if (['VERB', 'VERBS'].includes(upper)) return 'VERB';
+  if (['SPELLING', 'SPELLINGS'].includes(upper)) return 'SPELLING';
+  if (['MEANING', 'MEANINGS', 'SYNONYM', 'SYNONYMS'].includes(upper)) return 'MEANING';
   return upper;
 };
 
 /**
  * Matches a question's type against a pattern section/sub-part type consistently
- * across CustomPatternModal and GeneratePaper.
+ * across CustomPatternModal, GeneratePaper, and PrintablePaper.
+ * Uses exact and canonical alias matching so brand-new custom types are never swallowed.
  */
 export const matchesQuestionType = (
   questionType: string,
@@ -407,11 +663,7 @@ export const matchesQuestionType = (
   if (normQ && normP && normQ === normP) return true;
 
   if (isEnglish) {
-    if (normP === 'MCQ' && ['VERB', 'SPELLING', 'MEANING', 'GRAMMAR'].includes(qT)) return true;
-    const coreGeneric = ['MCQ', 'SHORT', 'LONG', 'NUMERICAL'];
-    if (!coreGeneric.includes(normP) && !coreGeneric.includes(normQ) && (pT.includes(qT) || qT.includes(pT))) {
-      return true;
-    }
+    if (normP === 'MCQ' && ['VERB', 'SPELLING', 'MEANING', 'GRAMMAR'].includes(normQ)) return true;
   }
   return false;
 };
@@ -430,7 +682,7 @@ export const pickFullBoardPattern = (patterns: PaperPattern[]): PaperPattern | n
     const isPartial = /\b(half|1st\s*half|2nd\s*half|first\s*half|second\s*half|chapter|ch\b|unit|monthly|weekly|test\s*\d|smart|short\s*test)\b/i.test(name);
     let score = 0;
 
-    if (!isPartial && /\b(full\s*book|full\s*board|board\s*pattern|annual|complete\s*book|full\s*syllabus|full\s*paper)\b/i.test(name)) {
+    if (!isPartial && /\b(punjab\s*board|full\s*book|full\s*board|board\s*pattern|annual|complete\s*book|full\s*syllabus|full\s*paper)\b/i.test(name)) {
       score += 2000;
     } else if (!isPartial && /\b(board|full)\b/i.test(name)) {
       score += 1000;
@@ -452,21 +704,47 @@ export const pickFullBoardPattern = (patterns: PaperPattern[]): PaperPattern | n
  * while preserving the exact section sequence and custom title text.
  */
 export const renumberSectionTitlesInPlace = (sections: PaperPatternSection[]): PaperPatternSection[] => {
-  return sections.map((sec, newIdx) => {
+  let currentQuestionNumber = 0;
+  let activeSubQuestionSourceNum: string | null = null;
+
+  return sections.map((sec) => {
+    if (sec.fixedHeading) {
+      return sec;
+    }
     let nextTitle = sec.title || '';
     let nextTitleUrdu = sec.titleUrdu || '';
 
-    if (nextTitle.trim()) {
-      if (/^Q\d+\.\s*/i.test(nextTitle)) {
-        nextTitle = nextTitle.replace(/^Q\d+\.\s*/i, `Q${newIdx + 1}. `);
-      } else if (/^سوال نمبر\s*\d+[.۔]\s*/.test(nextTitle)) {
-        nextTitle = nextTitle.replace(/^سوال نمبر\s*\d+[.۔]\s*/, `سوال نمبر ${newIdx + 1}. `);
+    const subPartTitleMatch = nextTitle.trim().match(/^Q(\.?)\s*(\d+)\s*\(([a-z])\)(\.?)\s*/i);
+    if (subPartTitleMatch) {
+      const dotAfterQ = subPartTitleMatch[1] || '';
+      const sourceNum = subPartTitleMatch[2];
+      const partLetter = subPartTitleMatch[3].toLowerCase();
+      const dotAfterParen = subPartTitleMatch[4] || '';
+      if (activeSubQuestionSourceNum !== sourceNum) {
+        currentQuestionNumber += 1;
+        activeSubQuestionSourceNum = sourceNum;
+      }
+      const replacementPrefix = dotAfterQ
+        ? `Q.${currentQuestionNumber} (${partLetter})${dotAfterParen} `
+        : `Q${currentQuestionNumber}(${partLetter})${dotAfterParen || '.'} `;
+      nextTitle = nextTitle.replace(/^Q\.?\s*\d+\s*\([a-z]\)\.?\s*/i, replacementPrefix);
+    } else {
+      activeSubQuestionSourceNum = null;
+      currentQuestionNumber += 1;
+      if (nextTitle.trim()) {
+        if (/^Q\.\s*\d+\.?\s*/i.test(nextTitle)) {
+          nextTitle = nextTitle.replace(/^Q\.\s*\d+\.?\s*/i, `Q.${currentQuestionNumber} `);
+        } else if (/^Q\d+\.\s*/i.test(nextTitle)) {
+          nextTitle = nextTitle.replace(/^Q\d+\.\s*/i, `Q${currentQuestionNumber}. `);
+        } else if (/^سوال نمبر\s*\d+[.۔]\s*/.test(nextTitle)) {
+          nextTitle = nextTitle.replace(/^سوال نمبر\s*\d+[.۔]\s*/, `سوال نمبر ${currentQuestionNumber}. `);
+        }
       }
     }
 
     if (nextTitleUrdu.trim()) {
       if (/^سوال نمبر\s*\d+[.۔]\s*/.test(nextTitleUrdu)) {
-        nextTitleUrdu = nextTitleUrdu.replace(/^سوال نمبر\s*\d+[.۔]\s*/, `سوال نمبر ${newIdx + 1}۔ `);
+        nextTitleUrdu = nextTitleUrdu.replace(/^سوال نمبر\s*\d+[.۔]\s*/, `سوال نمبر ${currentQuestionNumber}۔ `);
       }
     }
 

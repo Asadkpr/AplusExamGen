@@ -14,13 +14,18 @@ import {
   generateId, 
   ChapterSelector,
   getSectionSortRank,
-  sortSectionsByStandardSequence
+  sortSectionsByStandardSequence,
+  getSectionBoxBorderStyles
 } from './PaperPatterns';
 import { Button } from './Button';
+import { TimeDurationPicker } from './TimeDurationPicker';
 import { savePattern } from '../services/patternService';
 import {
-  getQuestionTypesForSubject,
-  getCachedQuestionTypesForSubjectSync,
+  getStrictSubjectTypes,
+  getCachedStrictSubjectTypesSync,
+  getStrictSubjectDefaultTypes,
+  extractCleanChapterTypes,
+  isTypeValidForSubject,
   registerQuestionTypes,
   deduplicateTypes,
   canonicalizeTypeForDisplay,
@@ -28,22 +33,33 @@ import {
   renumberSectionTitlesInPlace,
   sortSectionsByBoardSequence
 } from '../services/questionTypeService';
+import {
+  isPunjabEnglishBoardClass,
+  is9thEnglishClass,
+  is10thEnglishClass,
+  ENGLISH_10TH_ALLOWED_TYPES,
+  getPunjabEnglishFullBoardPattern,
+  applyFixed9thEnglishHeadings,
+  applyFixed10thEnglishHeadings,
+  getSequentialQuestionLabels
+} from '../services/punjabEnglishBoardPatterns';
 import { 
   X, Plus, Trash2, Clock, Layers, BookOpen, 
   Eye, EyeOff, Hash, ListTree, Sparkles, AlertTriangle, 
-  Sliders, ChevronRight, Check, BookmarkCheck, Edit
+  Sliders, ChevronRight, Check, BookmarkCheck, Edit, RotateCcw
 } from 'lucide-react';
 
 interface CustomPatternModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onApplyPattern: (pattern: PaperPattern) => void;
+  onApplyPattern: (pattern: PaperPattern, draftSections?: PaperPatternSection[]) => void;
   classLevel: string;
   subject: string;
   availableChapters: Chapter[];
   user?: User;
   initialPattern?: PaperPattern | null;
   boardPattern?: PaperPattern | null;
+  subjectPatterns?: PaperPattern[];
   scopedQuestionPool?: Question[];
   isLoadingQuestionPool?: boolean;
 }
@@ -58,16 +74,35 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
   user,
   initialPattern,
   boardPattern = null,
+  subjectPatterns = [],
   scopedQuestionPool = [],
   isLoadingQuestionPool = false
 }) => {
-  const isEnglishSubject = (subject || '').toLowerCase() === 'english';
+  const isEnglishSubject = (subject || '').trim().toLowerCase().includes('english');
+  const isPunjabEnglishDefault = isPunjabEnglishBoardClass(classLevel, subject);
+  const is9thEnglish = is9thEnglishClass(classLevel, subject);
+  const is10thEnglish = is10thEnglishClass(classLevel, subject);
+  const isFixedEnglish = is9thEnglish || is10thEnglish;
+  const finalizeSectionsForSubject = (list: PaperPatternSection[]): PaperPatternSection[] =>
+    is9thEnglish ? applyFixed9thEnglishHeadings(list) : (is10thEnglish ? applyFixed10thEnglishHeadings(list) : list);
+  const effectiveBoardPattern = useMemo(() => {
+    if (is9thEnglish || is10thEnglish) {
+      return getPunjabEnglishFullBoardPattern(classLevel, subject) || boardPattern;
+    }
+    if (boardPattern && boardPattern.sections && boardPattern.sections.length > 0) {
+      return boardPattern;
+    }
+    if (isPunjabEnglishDefault) {
+      return getPunjabEnglishFullBoardPattern(classLevel, subject);
+    }
+    return boardPattern;
+  }, [boardPattern, isPunjabEnglishDefault, is9thEnglish, is10thEnglish, classLevel, subject]);
 
   const [patternName, setPatternName] = useState(
-    initialPattern?.name || boardPattern?.name || `${subject || 'Class'} Custom Test Pattern`
+    initialPattern?.name || effectiveBoardPattern?.name || `${subject || 'Class'} Custom Test Pattern`
   );
   const [timeAllowed, setTimeAllowed] = useState(
-    initialPattern?.timeAllowed || boardPattern?.timeAllowed || '2:00 Hours'
+    initialPattern?.timeAllowed || effectiveBoardPattern?.timeAllowed || '2:00 Hours'
   );
   const [sections, setSections] = useState<PaperPatternSection[]>([]);
   const [customTitleModes, setCustomTitleModes] = useState<Record<string, boolean>>({});
@@ -75,48 +110,57 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
   const [openChapterDropdownId, setOpenChapterDropdownId] = useState<string | null>(null);
   const [saveToLibrary, setSaveToLibrary] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const [dynamicSubjectTypes, setDynamicSubjectTypes] = useState<string[]>(() =>
-    getCachedQuestionTypesForSubjectSync(subject)
+  const [strictSubjectStoredTypes, setStrictSubjectStoredTypes] = useState<string[]>(() =>
+    getCachedStrictSubjectTypesSync(subject)
   );
   const userHasEditedRef = useRef(false);
+  const initializedForOpenRef = useRef(false);
 
-  // Reset edit guard when modal closes
+  // Reset edit & init guards when modal closes
   useEffect(() => {
     if (!isOpen) {
       userHasEditedRef.current = false;
+      initializedForOpenRef.current = false;
     }
   }, [isOpen]);
 
-  // Sync dynamic question types from database + quietly backfill any uploaded types found in scopedQuestionPool
+  // Sync strictly subject-scoped stored question types (force-refreshed from Firestore so newly uploaded types appear immediately)
   useEffect(() => {
     if (!isOpen) return;
     const poolTypes = deduplicateTypes(scopedQuestionPool.map(q => q.type || ''));
-    const chapterTypes = deduplicateTypes(availableChapters.flatMap(ch => ch.availableQuestionTypes || []));
-    const extraTypes = deduplicateTypes([...poolTypes, ...chapterTypes]);
 
-    setDynamicSubjectTypes(getCachedQuestionTypesForSubjectSync(subject, extraTypes));
+    setStrictSubjectStoredTypes(getCachedStrictSubjectTypesSync(subject));
 
     let cancelled = false;
-    getQuestionTypesForSubject(subject, false, extraTypes)
-      .then(merged => {
-        if (!cancelled) setDynamicSubjectTypes(merged);
-      })
-      .catch(() => {});
+    const syncTypes = async () => {
+      try {
+        const subjectOnlyTypes = await getStrictSubjectTypes(subject, true);
+        if (!cancelled) setStrictSubjectStoredTypes(subjectOnlyTypes);
+      } catch (_) {}
 
-    if (poolTypes.length > 0 && subject) {
-      registerQuestionTypes(subject, poolTypes).catch(() => {});
-    }
+      if (poolTypes.length > 0 && subject) {
+        try {
+          const added = await registerQuestionTypes(subject, poolTypes);
+          if (!cancelled && added.length > 0) {
+            const refreshed = await getStrictSubjectTypes(subject, false);
+            if (!cancelled) setStrictSubjectStoredTypes(refreshed);
+          }
+        } catch (_) {}
+      }
+    };
+
+    syncTypes();
 
     return () => {
       cancelled = true;
     };
-  }, [isOpen, subject, scopedQuestionPool, availableChapters]);
+  }, [isOpen, subject, scopedQuestionPool]);
 
   // Helper: order any list of types strictly according to the subject's Full Board Pattern sequence
   const sortTypesByBoardOrder = useMemo(() => {
     return (typesList: string[]): string[] => {
       const unique = deduplicateTypes(typesList);
-      const boardSecs = boardPattern?.sections || [];
+      const boardSecs = effectiveBoardPattern?.sections || [];
       return [...unique].sort((a, b) => {
         const idxA = boardSecs.findIndex(bs => matchesQuestionType(a, bs.type, isEnglishSubject));
         const idxB = boardSecs.findIndex(bs => matchesQuestionType(b, bs.type, isEnglishSubject));
@@ -128,68 +172,136 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
         return getSectionSortRank(a) - getSectionSortRank(b);
       });
     };
-  }, [boardPattern, isEnglishSubject]);
+  }, [effectiveBoardPattern, isEnglishSubject]);
 
-  // STRICTLY the question types that actually exist in the selected subject & selected chapters/topics
+  // STRICTLY the question types belonging ONLY to the selected subject:
+  // Combines only this subject's own pool questions, this subject's patterns, this subject's chapters,
+  // and this subject's isolated DB entries — NEVER leaking globalTypes or other subjects' types!
   const topicAvailableTypes = useMemo(() => {
-    if (scopedQuestionPool.length > 0) {
-      const rawPoolTypes = scopedQuestionPool
-        .map(q => canonicalizeTypeForDisplay(q.type || '', isEnglishSubject))
+    if (is10thEnglish) {
+      return [...ENGLISH_10TH_ALLOWED_TYPES];
+    }
+    const normalizedSubject = (subject || '').trim().toLowerCase();
+    const boardSecs = effectiveBoardPattern?.sections || [];
+
+    const cleanAndMapToBoardLabels = (rawList: string[]): string[] => {
+      const canonicalized = rawList
+        .map(t => canonicalizeTypeForDisplay(t || '', isEnglishSubject))
         .filter(Boolean);
 
-      // If English MCQ subtypes exist in selected topics, ensure 'MCQ' is available as a section type
       const hasEnglishMcqSubtype =
         isEnglishSubject &&
-        rawPoolTypes.some(t =>
+        canonicalized.some(t =>
           ENGLISH_MCQ_SUBTYPES.some(sub => sub.toLowerCase() === t.toLowerCase())
         );
 
-      const sectionTypes = rawPoolTypes.filter(t => {
-        if (!isEnglishSubject) return true;
-        // Keep English MCQ subtypes in sub-part selectors rather than cluttering main section types unless no MCQ exists
-        return !ENGLISH_MCQ_SUBTYPES.some(sub => sub.toLowerCase() === t.toLowerCase());
+      const filtered = canonicalized.filter(t => {
+        if (isEnglishSubject && ENGLISH_MCQ_SUBTYPES.some(sub => sub.toLowerCase() === t.toLowerCase())) {
+          return false;
+        }
+        return true;
       });
 
       if (hasEnglishMcqSubtype) {
-        sectionTypes.unshift('MCQ');
+        filtered.unshift('MCQ');
       }
 
-      // If a matching Board Pattern section type label exists (e.g. Urdu casing), prefer its clean label
-      const boardSecs = boardPattern?.sections || [];
-      const mappedToBoardLabels = sectionTypes.map(t => {
-        const boardMatch = boardSecs.find(bs => matchesQuestionType(t, bs.type, isEnglishSubject));
-        return boardMatch ? boardMatch.type : t;
-      });
+      // Map aliases (e.g. SHORT -> Short, MCQs -> MCQ) cleanly onto board labels without duplicates
+      const result: string[] = [];
+      for (const raw of filtered) {
+        const boardMatch = boardSecs.find(bs => matchesQuestionType(raw, bs.type, isEnglishSubject));
+        const candidate = boardMatch ? boardMatch.type : raw;
+        if (!result.some(existing => matchesQuestionType(existing, candidate, isEnglishSubject))) {
+          result.push(candidate);
+        }
+      }
+      return result;
+    };
 
-      const finalList = sortTypesByBoardOrder(mappedToBoardLabels);
-      if (finalList.length > 0) return finalList;
+    const extractPatternTypes = (patternList: PaperPattern[]): string[] =>
+      patternList.flatMap(p =>
+        (p.sections || []).flatMap(s => [
+          s.type,
+          ...(s.subParts || [])
+            .map(part => part.type || '')
+            .filter(pt => pt && (!isEnglishSubject || !ENGLISH_MCQ_SUBTYPES.some(sub => sub.toLowerCase() === pt.toLowerCase())))
+        ])
+      );
+
+    // 1. Types from this subject's Board Pattern
+    const boardPatternRawTypes = (effectiveBoardPattern ? extractPatternTypes([effectiveBoardPattern]) : [])
+      .filter(t => isTypeValidForSubject(t, subject));
+
+    // 2. Types from other saved patterns explicitly tagged with THIS exact subject
+    const strictMatchedSubjectPatterns = (subjectPatterns || []).filter(p => {
+      const pSubj = (p.subject || '').trim().toLowerCase();
+      return Boolean(pSubj) && pSubj === normalizedSubject;
+    });
+    const subjectPatternsRawTypes = extractPatternTypes(strictMatchedSubjectPatterns)
+      .filter(t => isTypeValidForSubject(t, subject));
+
+    // 3. Types actually uploaded in this subject's selected chapters/topics (100% authoritative for this subject)
+    const poolRawTypes = scopedQuestionPool.map(q => q.type || '').filter(Boolean);
+
+    // 4. Types recorded on this subject's own chapters (ignoring legacy hardcoded 6-item pollution, keeping ALL real/custom uploaded types)
+    const chapterMetaRawTypes = extractCleanChapterTypes(availableChapters, subject);
+
+    // 5. Types stored specifically under bySubject[subject] in DB (100% authoritative for this subject, never stripped)
+    const subjectStoredRawTypes = strictSubjectStoredTypes;
+
+    if (isPunjabEnglishDefault) {
+      const combined = cleanAndMapToBoardLabels([
+        ...boardPatternRawTypes,
+        ...poolRawTypes,
+        ...subjectPatternsRawTypes,
+        ...chapterMetaRawTypes,
+        ...subjectStoredRawTypes
+      ]);
+
+      if (combined.length > 0) {
+        return sortTypesByBoardOrder(combined);
+      }
+      return sortTypesByBoardOrder(getStrictSubjectDefaultTypes(subject));
     }
 
-    // Fallback while loading or if selected chapters have no uploaded questions yet:
-    // Use the subject's Board Pattern types first, then selected chapters' metadata types
-    if (boardPattern && boardPattern.sections && boardPattern.sections.length > 0) {
-      return deduplicateTypes(boardPattern.sections.map(s => s.type));
-    }
-    const chapterMetaTypes = deduplicateTypes(
-      availableChapters.flatMap(ch => ch.availableQuestionTypes || []).map(t => canonicalizeTypeForDisplay(t, isEnglishSubject))
-    );
-    if (chapterMetaTypes.length > 0) {
-      return sortTypesByBoardOrder(chapterMetaTypes);
-    }
-    return dynamicSubjectTypes.length > 0
-      ? dynamicSubjectTypes
-      : (isEnglishSubject ? ENGLISH_SPECIFIC_TYPES : PREDEFINED_TYPES);
-  }, [scopedQuestionPool, boardPattern, availableChapters, dynamicSubjectTypes, isEnglishSubject, sortTypesByBoardOrder]);
+    // For all other subjects: strictly ONLY this subject's own types (pool + subject patterns + subject chapters + bySubject)
+    const authoritativeSubjectTypes = cleanAndMapToBoardLabels([
+      ...poolRawTypes,
+      ...boardPatternRawTypes,
+      ...subjectPatternsRawTypes,
+      ...chapterMetaRawTypes,
+      ...subjectStoredRawTypes
+    ]);
 
-  // English MCQ subtypes actually present in selected topics
+    if (authoritativeSubjectTypes.length > 0) {
+      return sortTypesByBoardOrder(authoritativeSubjectTypes);
+    }
+
+    // Last-resort fallback when a brand-new subject has zero questions/patterns/chapters yet:
+    // ONLY this subject's clean defaults (never mixed PREDEFINED_TYPES!)
+    return sortTypesByBoardOrder(getStrictSubjectDefaultTypes(subject));
+  }, [
+    scopedQuestionPool,
+    effectiveBoardPattern,
+    subjectPatterns,
+    availableChapters,
+    strictSubjectStoredTypes,
+    subject,
+    isEnglishSubject,
+    isPunjabEnglishDefault,
+    is10thEnglish,
+    sortTypesByBoardOrder
+  ]);
+
+  // English MCQ subtypes (keep all 4 Punjab Board subtypes available for English 9th-12th)
   const topicEnglishMcqSubtypes = useMemo(() => {
     if (!isEnglishSubject) return ENGLISH_MCQ_SUBTYPES;
-    if (scopedQuestionPool.length === 0) return ENGLISH_MCQ_SUBTYPES;
+    if (isPunjabEnglishDefault || scopedQuestionPool.length === 0) return ENGLISH_MCQ_SUBTYPES;
     const present = ENGLISH_MCQ_SUBTYPES.filter(sub =>
       scopedQuestionPool.some(q => matchesQuestionType(q.type, sub, true))
     );
     return present.length > 0 ? present : ENGLISH_MCQ_SUBTYPES;
-  }, [isEnglishSubject, scopedQuestionPool]);
+  }, [isEnglishSubject, isPunjabEnglishDefault, scopedQuestionPool]);
 
   const calculateMarksFromSubParts = (parts: PaperPatternSectionPart[] | undefined, fallbackMarks: number): number => {
     if (!parts || parts.length === 0) return fallbackMarks;
@@ -215,13 +327,84 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
     }
   };
 
-  // Initialize sections from existing custom pattern OR by default from the subject's Full Board Pattern
-  // filtered to ONLY the types present in the selected subject & topics, strictly in Board Pattern sequence.
+  // Returns true if the given question type has at least 1 matching question in the user's selected chapters/subtopics.
+  // While the scoped question pool is still loading, treat types as available to avoid premature blur flicker.
+  const hasContentForType = (typeStr: string): boolean => {
+    if (isLoadingQuestionPool) return true;
+    if (!typeStr || !typeStr.trim()) return false;
+    return scopedQuestionPool.some(q => matchesQuestionType(q.type, typeStr, isEnglishSubject));
+  };
+
+  // Returns true if a specific sub-part has matching content in the user's selected chapters/subtopics.
+  const isSubPartAvailable = (section: PaperPatternSection, part: PaperPatternSectionPart): boolean => {
+    return hasContentForType(part.type || section.type);
+  };
+
+  // Returns true if a section has matching content in the user's selected chapters/subtopics.
+  // For sections with sub-parts, the section is available if at least one sub-part has content.
+  const isSectionAvailable = (section: PaperPatternSection): boolean => {
+    if (isLoadingQuestionPool) return true;
+    if (section.subParts && section.subParts.length > 0) {
+      return section.subParts.some(part => isSubPartAvailable(section, part));
+    }
+    return hasContentForType(section.type);
+  };
+
+  // Filters out unavailable (blurred) sections and sub-parts for accurate paper totals and generation.
+  const getActiveSectionsForPaper = (sourceSections: PaperPatternSection[]): PaperPatternSection[] => {
+    if (isLoadingQuestionPool) return sourceSections;
+    const active: PaperPatternSection[] = [];
+    for (const s of sourceSections) {
+      if (!isSectionAvailable(s)) continue;
+      if (s.subParts && s.subParts.length > 0) {
+        const activeSubParts = s.subParts
+          .filter(part => isSubPartAvailable(s, part))
+          .map((part, pIdx) => ({
+            ...part,
+            isAlternative: pIdx === 0 ? false : part.isAlternative
+          }));
+        if (activeSubParts.length === 0) continue;
+        const isMCQSec = s.type.toUpperCase() === 'MCQ';
+        let nextQuestionCount = s.questionCount;
+        let nextAttemptCount = s.attemptCount;
+        let nextMarksPerQuestion = s.marksPerQuestion;
+        if (activeSubParts.length !== s.subParts.length) {
+          if (isMCQSec) {
+            const totalPartQs = activeSubParts.reduce((acc, p) => acc + (p.questionCount || 0), 0);
+            const totalPartAttempts = activeSubParts.reduce((acc, p) => acc + (p.attemptCount || 0), 0);
+            if (totalPartQs > 0) nextQuestionCount = totalPartQs;
+            if (totalPartAttempts > 0) nextAttemptCount = Math.min(totalPartAttempts, nextQuestionCount);
+          } else {
+            nextMarksPerQuestion = calculateMarksFromSubParts(activeSubParts, s.marksPerQuestion);
+          }
+        }
+        active.push({
+          ...s,
+          questionCount: nextQuestionCount,
+          attemptCount: Math.min(nextAttemptCount, nextQuestionCount),
+          marksPerQuestion: nextMarksPerQuestion,
+          subParts: activeSubParts
+        });
+      } else {
+        active.push(s);
+      }
+    }
+    return active;
+  };
+
+  // Initialize sections from existing custom pattern OR by default from the subject's Full Board Pattern.
+  // Keep all pattern sections in sequence for every class & subject; sections whose type has no content
+  // in the user's selected chapters remain visible in sequence (blurred) and are excluded from the generated paper.
   useEffect(() => {
     if (!isOpen) return;
     if (userHasEditedRef.current) return;
-    // Wait until scoped question pool finishes loading so topic-based filtering is exact
-    if (isLoadingQuestionPool) return;
+    if (initializedForOpenRef.current) return;
+    const hasTemplatePattern = Boolean(
+      (initialPattern && initialPattern.sections && initialPattern.sections.length > 0) ||
+      (effectiveBoardPattern && effectiveBoardPattern.sections && effectiveBoardPattern.sections.length > 0)
+    );
+    // Only wait for question pool when building fallback sections from scratch (no template pattern)
+    if (!hasTemplatePattern && isLoadingQuestionPool) return;
 
     const validChapterNums = new Set(
       availableChapters.map(ch => {
@@ -320,9 +503,13 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
         }
 
         const autoHeading = getAutoSectionHeading(s.type);
+        const resolvedHeading =
+          s.fixedHeading || isFixedEnglish
+            ? (s.heading || 'None')
+            : ((!s.heading || s.heading === 'None') && autoHeading !== 'None' ? autoHeading : (s.heading || 'None'));
         processed.push({
           ...s,
-          heading: (!s.heading || s.heading === 'None') && autoHeading !== 'None' ? autoHeading : (s.heading || 'None'),
+          heading: resolvedHeading,
           questionCount: nextQuestionCount,
           attemptCount: Math.min(nextAttemptCount, nextQuestionCount),
           marksPerQuestion: nextMarksPerQuestion,
@@ -337,19 +524,25 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
     if (initialPattern && initialPattern.sections && initialPattern.sections.length > 0) {
       // Re-opening an already-edited custom pattern: preserve edits in Board Pattern sequence
       setPatternName(initialPattern.name || `${subject} Custom Pattern`);
-      setTimeAllowed(initialPattern.timeAllowed || boardPattern?.timeAllowed || '2:00 Hours');
+      setTimeAllowed(initialPattern.timeAllowed || effectiveBoardPattern?.timeAllowed || '2:00 Hours');
       const prepared = prepareSectionsFromTemplate(initialPattern.sections, false);
-      const sorted = sortSectionsByBoardSequence(
-        prepared,
-        boardPattern,
-        isEnglishSubject,
-        sortSectionsByStandardSequence,
-        getSectionSortRank
-      ).map((s, index) => ({
-        ...s,
-        title: s.title || getAutoTitle(s.type, s.attemptCount, s.marksPerQuestion, index, isEnglishSubject) || `Q${index + 1}. Attempt all.`,
-        titleUrdu: s.titleUrdu || getAutoUrduTitle(s.type, s.attemptCount, s.marksPerQuestion, index) || ''
-      }));
+      const sorted = finalizeSectionsForSubject(
+        sortSectionsByBoardSequence(
+          prepared,
+          effectiveBoardPattern,
+          isEnglishSubject,
+          sortSectionsByStandardSequence,
+          getSectionSortRank
+        ).map((s, index) => (
+          s.fixedHeading
+            ? s
+            : {
+                ...s,
+                title: s.title || getAutoTitle(s.type, s.attemptCount, s.marksPerQuestion, index, isEnglishSubject) || `Q${index + 1}. Attempt all.`,
+                titleUrdu: s.titleUrdu || getAutoUrduTitle(s.type, s.attemptCount, s.marksPerQuestion, index) || ''
+              }
+        ))
+      );
 
       setSections(sorted);
       const modes: Record<string, boolean> = {};
@@ -361,29 +554,37 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
       });
       setCustomTitleModes(modes);
       setExpandedSectionParts(expanded);
-    } else if (boardPattern && boardPattern.sections && boardPattern.sections.length > 0) {
-      // DEFAULT: Load the subject's Full Board Pattern filtered to the user's selected topics,
-      // preserving exact Board Pattern sequence!
-      const filteredBoardSections = prepareSectionsFromTemplate(boardPattern.sections, true);
+      initializedForOpenRef.current = true;
+    } else if (effectiveBoardPattern && effectiveBoardPattern.sections && effectiveBoardPattern.sections.length > 0) {
+      // Load the COMPLETE Board Pattern in exact sequence for every class & subject.
+      // Any question type missing from the selected chapters is rendered blurred ("Content not selected")
+      // with its sequence-wise Q. No preserved and automatically excluded from the generated paper.
+      const preparedBoardSections = prepareSectionsFromTemplate(effectiveBoardPattern.sections, false);
       let finalSections: PaperPatternSection[];
 
-      if (filteredBoardSections.length > 0) {
+      if (preparedBoardSections.length > 0) {
         // Keep exact Board Pattern order and cleanly re-number Q1, Q2, Q3...
-        finalSections = renumberSectionTitlesInPlace(filteredBoardSections).map((s, index) => ({
-          ...s,
-          title: s.title || getAutoTitle(s.type, s.attemptCount, s.marksPerQuestion, index, isEnglishSubject) || `Q${index + 1}. Attempt all.`,
-          titleUrdu: s.titleUrdu || getAutoUrduTitle(s.type, s.attemptCount, s.marksPerQuestion, index) || ''
-        }));
+        finalSections = finalizeSectionsForSubject(
+          renumberSectionTitlesInPlace(preparedBoardSections).map((s, index) => (
+            s.fixedHeading
+              ? s
+              : {
+                  ...s,
+                  title: s.title || getAutoTitle(s.type, s.attemptCount, s.marksPerQuestion, index, isEnglishSubject) || `Q${index + 1}. Attempt all.`,
+                  titleUrdu: s.titleUrdu || getAutoUrduTitle(s.type, s.attemptCount, s.marksPerQuestion, index) || ''
+                }
+          ))
+        );
       } else {
         // Selected topics only contain custom types not present in the board pattern -> build from those types
-        finalSections = topicAvailableTypes.map((type, idx) => buildSectionFromType(type, idx));
+        finalSections = finalizeSectionsForSubject(topicAvailableTypes.map((type, idx) => buildSectionFromType(type, idx)));
       }
 
-      const baseLabel = boardPattern.name
-        ? (boardPattern.name.toLowerCase().includes('custom') ? boardPattern.name : `${boardPattern.name} (Custom)`)
+      const baseLabel = effectiveBoardPattern.name
+        ? (effectiveBoardPattern.name.toLowerCase().includes('custom') ? effectiveBoardPattern.name : `${effectiveBoardPattern.name} (Custom)`)
         : `${subject || 'Class'} Custom Pattern`;
       setPatternName(baseLabel);
-      setTimeAllowed(boardPattern.timeAllowed || '2:00 Hours');
+      setTimeAllowed(effectiveBoardPattern.timeAllowed || '2:00 Hours');
       setSections(finalSections);
 
       const modes: Record<string, boolean> = {};
@@ -395,20 +596,24 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
       });
       setCustomTitleModes(modes);
       setExpandedSectionParts(expanded);
+      initializedForOpenRef.current = true;
     } else {
       // No predefined Board Pattern exists for this subject -> build from selected topics' available types
       const fallbackTypes = topicAvailableTypes.length > 0 ? topicAvailableTypes : ['MCQ', 'Short', 'Long'];
-      const built = sortSectionsByStandardSequence(
-        fallbackTypes.map((type, idx) => buildSectionFromType(type, idx)),
-        isEnglishSubject
+      const built = finalizeSectionsForSubject(
+        sortSectionsByStandardSequence(
+          fallbackTypes.map((type, idx) => buildSectionFromType(type, idx)),
+          isEnglishSubject
+        )
       );
       setPatternName(`${subject || 'Class'} Custom Test Pattern`);
       setTimeAllowed('2:00 Hours');
       setSections(built);
       setCustomTitleModes({});
       setExpandedSectionParts({});
+      initializedForOpenRef.current = true;
     }
-  }, [isOpen, initialPattern, boardPattern, subject, isEnglishSubject, availableChapters, scopedQuestionPool, isLoadingQuestionPool, topicAvailableTypes]);
+  }, [isOpen, initialPattern, effectiveBoardPattern, subject, isEnglishSubject, isPunjabEnglishDefault, is9thEnglish, availableChapters, scopedQuestionPool, isLoadingQuestionPool, topicAvailableTypes]);
 
   // Close chapter dropdowns if clicked outside
   useEffect(() => {
@@ -423,17 +628,66 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
     }
   }, [isOpen]);
 
+  const handleResetToBoardPattern = () => {
+    if (!effectiveBoardPattern || !effectiveBoardPattern.sections?.length) return;
+    userHasEditedRef.current = true;
+    const validChapterNums = new Set(
+      availableChapters.map(ch => {
+        const match = ch.name.match(/\d+/);
+        return match ? match[0] : ch.name;
+      })
+    );
+    const cloned: PaperPatternSection[] = JSON.parse(JSON.stringify(effectiveBoardPattern.sections));
+    const prepared = cloned.map((s) => {
+      const autoHeading = getAutoSectionHeading(s.type);
+      const resolvedHeading =
+        s.fixedHeading || isFixedEnglish
+          ? (s.heading || 'None')
+          : ((!s.heading || s.heading === 'None') && autoHeading !== 'None' ? autoHeading : (s.heading || 'None'));
+      return {
+        ...s,
+        heading: resolvedHeading,
+        specificChapters: (s.specificChapters || []).filter(n => validChapterNums.has(n)),
+        subParts: (s.subParts || []).map(p => ({
+          ...p,
+          specificChapters: (p.specificChapters || []).filter(n => validChapterNums.has(n))
+        }))
+      };
+    });
+    const renumbered = finalizeSectionsForSubject(renumberSectionTitlesInPlace(prepared));
+    setSections(renumbered);
+    setPatternName(
+      effectiveBoardPattern.name.toLowerCase().includes('custom')
+        ? effectiveBoardPattern.name
+        : `${effectiveBoardPattern.name} (Custom)`
+    );
+    setTimeAllowed(effectiveBoardPattern.timeAllowed || '2:00 Hours');
+    const modes: Record<string, boolean> = {};
+    const expanded: Record<string, boolean> = {};
+    renumbered.forEach((s, index) => {
+      const autoTitle = getAutoTitle(s.type, s.attemptCount, s.marksPerQuestion, index, isEnglishSubject);
+      if (s.title && s.title !== autoTitle) modes[s.id] = true;
+      if (s.subParts && s.subParts.length > 0) expanded[s.id] = true;
+    });
+    setCustomTitleModes(modes);
+    setExpandedSectionParts(expanded);
+  };
+
   const handleAddSection = () => {
     userHasEditedRef.current = true;
     const sectionId = generateId();
-    // Pick the next available type from the user's selected subject & topics (preferring one not yet added)
-    const unusedType = topicAvailableTypes.find(
+    // Pick the next available type from the user's selected subject & topics (preferring one with content that isn't yet added)
+    const unusedAvailableType = topicAvailableTypes.find(
+      t => hasContentForType(t) && !sections.some(s => matchesQuestionType(s.type, t, isEnglishSubject))
+    );
+    const unusedType = unusedAvailableType || topicAvailableTypes.find(
       t => !sections.some(s => matchesQuestionType(s.type, t, isEnglishSubject))
     );
-    const type = unusedType || topicAvailableTypes[0] || 'Short';
+    const firstAvailableType = topicAvailableTypes.find(t => hasContentForType(t));
+    const type = unusedType || firstAvailableType || topicAvailableTypes[0] || 'Short';
 
     // Borrow defaults from subject's Full Board Pattern if a matching section exists
-    const boardTemplate = boardPattern?.sections?.find(bs =>
+    const boardTemplate = effectiveBoardPattern?.sections?.find(bs =>
       matchesQuestionType(type, bs.type, isEnglishSubject)
     );
 
@@ -466,12 +720,14 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
     // Keep sections strictly in the subject's Board Pattern sequence
     setSections(prev => {
       const combined = [...prev, newSection];
-      return sortSectionsByBoardSequence(
-        combined,
-        boardPattern,
-        isEnglishSubject,
-        sortSectionsByStandardSequence,
-        getSectionSortRank
+      return finalizeSectionsForSubject(
+        sortSectionsByBoardSequence(
+          combined,
+          effectiveBoardPattern,
+          isEnglishSubject,
+          sortSectionsByStandardSequence,
+          getSectionSortRank
+        )
       );
     });
   };
@@ -509,11 +765,13 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
           nextSection.attemptCount = nextSection.questionCount;
         }
 
-        // When section type changes, auto-assign heading and clear stale subParts if type changed
+        // When section type changes, auto-assign heading (except fixed English sections) and clear stale subParts if type changed
         if (field === 'type') {
-          const autoHeading = getAutoSectionHeading(String(value));
-          if (autoHeading !== 'None') {
-            nextSection.heading = autoHeading;
+          if (!isFixedEnglish && !nextSection.fixedHeading) {
+            const autoHeading = getAutoSectionHeading(String(value));
+            if (autoHeading !== 'None') {
+              nextSection.heading = autoHeading;
+            }
           }
           if (!matchesQuestionType(String(value), s.type, isEnglishSubject)) {
             nextSection.subParts = [];
@@ -521,8 +779,8 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
           }
         }
 
-        // Auto-update display titles if not in manual/custom title mode
-        if (field === 'type' || field === 'attemptCount' || field === 'marksPerQuestion' || field === 'heading' || field === 'questionCount') {
+        // Auto-update display titles if not in manual/custom title mode (never overwrite fixed English headings)
+        if (!isFixedEnglish && !nextSection.fixedHeading && (field === 'type' || field === 'attemptCount' || field === 'marksPerQuestion' || field === 'heading' || field === 'questionCount')) {
           if (!customTitleModes[id]) {
             const updatedType = nextSection.type;
             const updatedCount = nextSection.attemptCount;
@@ -545,16 +803,18 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
 
       // If section type changed, immediately re-sort into the subject's Board Pattern sequence
       if (field === 'type') {
-        return sortSectionsByBoardSequence(
-          updated,
-          boardPattern,
-          isEnglishSubject,
-          sortSectionsByStandardSequence,
-          getSectionSortRank
+        return finalizeSectionsForSubject(
+          sortSectionsByBoardSequence(
+            updated,
+            effectiveBoardPattern,
+            isEnglishSubject,
+            sortSectionsByStandardSequence,
+            getSectionSortRank
+          )
         );
       }
 
-      return updated;
+      return finalizeSectionsForSubject(updated);
     });
   };
 
@@ -568,8 +828,9 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
       if (s.id !== sectionId) return s;
       const isMCQSec = s.type.toUpperCase() === 'MCQ';
       const isLongSec = s.type.toUpperCase() === 'LONG';
+      const isEnglishSubPartEligible = isEnglishSubject && ['SUMMARY', 'LETTER', 'ESSAY'].includes(s.type.toUpperCase());
       const hasExistingSubParts = Boolean(s.subParts && s.subParts.length > 0);
-      if (!isLongSec && !isMCQSec && !hasExistingSubParts) return s;
+      if (!isLongSec && !isMCQSec && !isEnglishSubPartEligible && !hasExistingSubParts) return s;
 
       const parts = [...(s.subParts || [])];
       const nextLabelChar = String.fromCharCode(97 + parts.length);
@@ -608,11 +869,14 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
 
       return { ...s, subParts: parts };
     }));
+    if (is9thEnglish) {
+      setSections(prev => applyFixed9thEnglishHeadings(prev));
+    }
   };
 
   const handleUpdatePart = (sectionId: string, partId: string, field: keyof PaperPatternSectionPart, value: any) => {
     userHasEditedRef.current = true;
-    setSections(prev => prev.map(s => {
+    setSections(prev => finalizeSectionsForSubject(prev.map(s => {
       if (s.id !== sectionId) return s;
       const isMCQSec = s.type.toUpperCase() === 'MCQ';
 
@@ -653,12 +917,12 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
 
       const totalPartMarks = calculateMarksFromSubParts(parts, s.marksPerQuestion);
       return { ...s, subParts: parts, marksPerQuestion: totalPartMarks };
-    }));
+    })));
   };
 
   const handleRemovePart = (sectionId: string, partId: string) => {
     userHasEditedRef.current = true;
-    setSections(prev => prev.map(s => {
+    setSections(prev => finalizeSectionsForSubject(prev.map(s => {
       if (s.id !== sectionId) return s;
       const isMCQSec = s.type.toUpperCase() === 'MCQ';
       const parts = s.subParts?.filter(p => p.id !== partId);
@@ -669,7 +933,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
       }
       const totalPartMarks = calculateMarksFromSubParts(parts, s.marksPerQuestion);
       return { ...s, subParts: parts, marksPerQuestion: totalPartMarks };
-    }));
+    })));
   };
 
   const handleRemoveSection = (id: string) => {
@@ -681,12 +945,14 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
     userHasEditedRef.current = true;
     setSections(prev => {
       const filtered = prev.filter(s => s.id !== id);
-      return sortSectionsByBoardSequence(
-        filtered,
-        boardPattern,
-        isEnglishSubject,
-        sortSectionsByStandardSequence,
-        getSectionSortRank
+      return finalizeSectionsForSubject(
+        sortSectionsByBoardSequence(
+          filtered,
+          effectiveBoardPattern,
+          isEnglishSubject,
+          sortSectionsByStandardSequence,
+          getSectionSortRank
+        )
       );
     });
     setCustomTitleModes(prev => {
@@ -706,14 +972,32 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
       return;
     }
 
+    const activeSections = getActiveSectionsForPaper(sections);
+    if (activeSections.length === 0) {
+      alert("No content is available in the selected chapters for any question type in this pattern.");
+      return;
+    }
+
     setIsSaving(true);
-    // Guarantee strict Board Pattern sequence before applying
-    const sortedSections = sortSectionsByBoardSequence(
-      sections,
-      boardPattern,
-      isEnglishSubject,
-      sortSectionsByStandardSequence,
-      getSectionSortRank
+    // Guarantee strict Board Pattern sequence & sequential numbering on included sections (excluding blurred/unavailable ones)
+    const sortedSections = finalizeSectionsForSubject(
+      sortSectionsByBoardSequence(
+        activeSections,
+        effectiveBoardPattern,
+        isEnglishSubject,
+        sortSectionsByStandardSequence,
+        getSectionSortRank
+      )
+    );
+    // Preserve full draft (including blurred sections) in Board sequence so re-opening keeps the user's view intact
+    const sortedDraftSections = finalizeSectionsForSubject(
+      sortSectionsByBoardSequence(
+        sections,
+        effectiveBoardPattern,
+        isEnglishSubject,
+        sortSectionsByStandardSequence,
+        getSectionSortRank
+      )
     );
     const calculatedTotal = sortedSections.reduce(
       (acc, s) => acc + (s.attemptCount * s.marksPerQuestion), 
@@ -724,7 +1008,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
     const patternObj: PaperPattern = {
       id: patternId,
       name: patternName.trim(),
-      description: boardPattern?.name ? `Customized from ${boardPattern.name}` : 'Custom pattern configured by user',
+      description: effectiveBoardPattern?.name ? `Customized from ${effectiveBoardPattern.name}` : 'Custom pattern configured by user',
       totalMarks: calculatedTotal,
       timeAllowed: timeAllowed,
       classLevel: classLevel,
@@ -733,7 +1017,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
     };
 
     try {
-      onApplyPattern(patternObj);
+      onApplyPattern(patternObj, sortedDraftSections);
       onClose();
     } finally {
       setIsSaving(false);
@@ -787,14 +1071,16 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
 
   if (!isOpen) return null;
 
-  const totalCalculatedMarks = sections.reduce(
+  const activeSectionsPreview = getActiveSectionsForPaper(sections);
+  const totalCalculatedMarks = activeSectionsPreview.reduce(
     (acc, s) => acc + (s.attemptCount * s.marksPerQuestion), 
     0
   );
-  const totalQuestionsCount = sections.reduce(
+  const totalQuestionsCount = activeSectionsPreview.reduce(
     (acc, s) => acc + (s.questionCount || 0), 
     0
   );
+  const sequentialQuestionLabels = getSequentialQuestionLabels(sections, is9thEnglish);
 
   return (
     <div className="fixed inset-0 z-[130] bg-black/80 backdrop-blur-md flex items-center justify-center p-1.5 sm:p-4 overflow-y-auto animate-fadeIn">
@@ -815,9 +1101,11 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                   </span>
                 </h2>
                 <p className="hidden lg:block text-xs text-theme-text-muted mt-0.5">
-                  {boardPattern?.name
-                    ? `Board Pattern Base: ${boardPattern.name} • Showing only selected chapters/topics' types in Board sequence.`
-                    : `Showing only selected chapters/topics' question types in Board sequence.`}
+                  {isPunjabEnglishDefault && effectiveBoardPattern?.name
+                    ? `Punjab Full Board Default: ${effectiveBoardPattern.name} • Question types without selected content are blurred and excluded from the paper.`
+                    : effectiveBoardPattern?.name
+                      ? `Board Pattern Base: ${effectiveBoardPattern.name} • Question types without selected content are blurred and excluded from the paper.`
+                      : `Question types without selected content in the chosen chapters are blurred and excluded from the paper.`}
                 </p>
               </div>
             </div>
@@ -836,7 +1124,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
         <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden lg:flex lg:flex-col overscroll-contain pr-0.5 lg:pr-0 custom-scrollbar">
           {/* TOP CONFIG BAR: Pattern Name, Time, Selected Chapters, Bank Qs Breakdown, Paper Qs, Total Marks */}
           <div className="grid grid-cols-2 lg:grid-cols-12 gap-2.5 sm:gap-3 p-3 my-2.5 sm:my-3 bg-gray-900/80 rounded-xl border border-gray-700/80 lg:shrink-0 items-center">
-            <div className="col-span-2 lg:col-span-4">
+            <div className="col-span-2 lg:col-span-3">
               <label className="text-[10px] font-black uppercase text-theme-text-muted tracking-wider block mb-1">
                 Pattern Title
               </label>
@@ -845,24 +1133,20 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                 value={patternName}
                 onChange={e => setPatternName(e.target.value)}
                 placeholder="e.g. Mid Term Exam Pattern"
-                className="w-full bg-gray-800 text-theme-text-main text-xs font-bold px-3 py-2 rounded-lg border border-gray-700 outline-none focus:border-gold-500 transition-colors"
+                className="w-full bg-gray-800 text-theme-text-main text-xs font-bold px-3 py-2.5 rounded-lg border border-gray-700 outline-none focus:border-gold-500 transition-colors"
               />
             </div>
 
-            <div className="col-span-2 sm:col-span-1 lg:col-span-2">
-              <label className="text-[10px] font-black uppercase text-theme-text-muted tracking-wider block mb-1 flex items-center gap-1">
-                <Clock size={12} className="text-gold-500" /> Time Allowed
-              </label>
-              <input
-                type="text"
+            <div className="col-span-2 sm:col-span-2 lg:col-span-3">
+              <TimeDurationPicker
+                label="Time Allowed"
                 value={timeAllowed}
-                onChange={e => setTimeAllowed(e.target.value)}
-                placeholder="e.g. 2:00 Hours"
-                className="w-full bg-gray-800 text-theme-text-main text-xs font-semibold px-3 py-2 rounded-lg border border-gray-700 outline-none focus:border-gold-500 transition-colors"
+                onChange={setTimeAllowed}
+                compact
               />
             </div>
 
-            <div className="col-span-2 sm:col-span-1 lg:col-span-6 flex flex-wrap sm:flex-nowrap items-center justify-between lg:justify-end gap-2.5 sm:gap-3.5 pt-2 sm:pt-0 border-t sm:border-t-0 lg:border-l border-gray-700 lg:pl-3">
+            <div className="col-span-2 lg:col-span-6 flex flex-wrap sm:flex-nowrap items-center justify-between lg:justify-end gap-2.5 sm:gap-3.5 pt-2 sm:pt-0 border-t sm:border-t-0 lg:border-l border-gray-700 lg:pl-3">
               <div
                 className="text-left sm:text-right min-w-0"
                 title={availableChapters.map(c => c.name).join(', ')}
@@ -899,24 +1183,37 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
           </div>
 
           {/* SECTION CONFIGURATION TITLE & ADD BUTTON */}
-          <div className="flex justify-between items-center mb-2 pb-2 border-b border-gray-700/60 lg:shrink-0">
+          <div className="flex flex-wrap justify-between items-center gap-2 mb-2 pb-2 border-b border-gray-700/60 lg:shrink-0">
             <h3 className="text-xs sm:text-sm font-bold text-theme-text-main uppercase tracking-widest flex items-center gap-2">
               <Layers className="text-gold-500" size={16} /> Part Configuration
             </h3>
-            <Button 
-              onClick={handleAddSection} 
-              variant="secondary" 
-              className="!w-auto text-[11px] py-1 px-3 font-black"
-            >
-              <Plus size={14} className="mr-1" /> Add New Part
-            </Button>
+            <div className="flex items-center gap-2">
+              {effectiveBoardPattern && effectiveBoardPattern.sections?.length > 0 && (
+                <Button
+                  type="button"
+                  onClick={handleResetToBoardPattern}
+                  variant="outline"
+                  className="!w-auto text-[11px] py-1 px-3 font-bold"
+                >
+                  <RotateCcw size={13} className="mr-1" /> Reset Board Pattern
+                </Button>
+              )}
+              <Button 
+                onClick={handleAddSection} 
+                variant="secondary" 
+                className="!w-auto text-[11px] py-1 px-3 font-black"
+              >
+                <Plus size={14} className="mr-1" /> Add New Part
+              </Button>
+            </div>
           </div>
 
           {/* TABLE COLUMN LABELS (Desktop/Laptop only - Mobile shows inline labels per card) */}
           <div className="hidden lg:grid lg:grid-cols-12 gap-2 text-[10px] font-black text-theme-text-sub px-2 uppercase tracking-widest lg:shrink-0">
-            <div className="col-span-1 text-center">Heading</div>
-            <div className="col-span-1 text-center">Type</div>
-            <div className="col-span-3">Display Titles (Eng & Urdu)</div>
+            <div className="col-span-1 text-center">Q. No</div>
+            <div className={`${isFixedEnglish ? 'col-span-2' : 'col-span-1'} text-center`}>Heading</div>
+            <div className={`${isFixedEnglish ? 'col-span-2' : 'col-span-1'} text-center`}>Type</div>
+            {!isFixedEnglish && <div className="col-span-2">Display Titles (Eng & Urdu)</div>}
             <div className="col-span-1 text-center">Marks Vis.</div>
             <div className="col-span-1 text-center">Total Qs</div>
             <div className="col-span-1 text-center">Attempt</div>
@@ -933,21 +1230,32 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
             </div>
           )}
           {sections.map((s, idx) => {
-            // Strictly show ONLY the types available in the user's selected subject & topics (plus current section type so select never breaks)
-            const typesToRender = deduplicateTypes([
-              ...topicAvailableTypes,
-              ...(s.type ? [s.type] : [])
-            ]);
+            // Strictly show ONLY the types available in the user's selected subject & topics (or exact 13 types for 10th Class English)
+            const typesToRender = is10thEnglish
+              ? deduplicateTypes([
+                  ...(s.type && s.type.toUpperCase() === 'MCQ' ? ['MCQ'] : []),
+                  ...ENGLISH_10TH_ALLOWED_TYPES
+                ])
+              : deduplicateTypes([
+                  ...topicAvailableTypes,
+                  ...(s.type ? [s.type] : [])
+                ]);
             const matchedTypeOption = typesToRender.find(
               t => t.toLowerCase() === (s.type || '').trim().toLowerCase()
             );
             const isCustomType = !matchedTypeOption;
             const isCustomTitleMode = customTitleModes[s.id] || isCustomType;
             const rawSuggestions = TYPE_TITLE_MAPPING[s.type] || TYPE_TITLE_MAPPING[matchedTypeOption || ''] || [];
-            const isExpanded = expandedSectionParts[s.id];
+            const sectionAvailable = isSectionAvailable(s);
+            const unavailableFieldClass = !sectionAvailable ? 'blur-[1.5px] opacity-60 pointer-events-none select-none' : '';
+            const isExpanded = Boolean(expandedSectionParts[s.id]) && sectionAvailable;
             const isMCQ = s.type.toUpperCase() === 'MCQ';
             const isLong = s.type.toUpperCase() === 'LONG';
-            const supportsSubParts = isLong || Boolean(s.subParts && s.subParts.length > 0) || (isMCQ && isEnglishSubject);
+            const supportsSubParts =
+              isLong ||
+              Boolean(s.subParts && s.subParts.length > 0) ||
+              (isMCQ && isEnglishSubject) ||
+              (isEnglishSubject && ['SUMMARY', 'LETTER', 'ESSAY'].includes(s.type.toUpperCase()));
 
             const baseSuggestions = rawSuggestions.map(rs => {
               const isUrduType = isUrdu(s.type);
@@ -976,29 +1284,54 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
               ...(outOfSuggestion ? [outOfSuggestion] : [])
             ]));
 
+            const sectionBorderStyle = getSectionBoxBorderStyles(s.type);
+            const questionNumberLabel = sequentialQuestionLabels[idx] || `Q.${idx + 1}`;
+
             return (
-              <div key={s.id} className="space-y-2">
-                <div className="bg-gray-900/60 border border-gray-700 p-3 lg:p-2.5 rounded-xl grid grid-cols-12 gap-2.5 lg:gap-2 items-center hover:border-gold-500/50 transition-colors">
+              <div
+                key={s.id}
+                className={`space-y-2 ${!sectionAvailable ? 'relative group cursor-not-allowed' : ''}`}
+                title={!sectionAvailable ? 'Content not selected' : undefined}
+              >
+                {!sectionAvailable && (
+                  <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute inset-0 z-30 flex items-center justify-center rounded-xl bg-slate-900/15">
+                    <div className="bg-slate-900 text-white text-xs font-black tracking-wide px-4 py-1.5 rounded-lg shadow-xl border border-white/25 flex items-center gap-2">
+                      <AlertTriangle size={14} className="text-amber-400 shrink-0" />
+                      <span>Content not selected</span>
+                    </div>
+                  </div>
+                )}
+                <div className={`${sectionBorderStyle.boxBorder} p-3 lg:p-2.5 rounded-xl grid grid-cols-12 gap-2.5 lg:gap-2 items-center transition-all shadow-sm ${!sectionAvailable ? 'opacity-65 saturate-50 select-none' : ''}`}>
                   
-                  {/* HEADING (Mobile: 6 cols, Desktop: 1 col) */}
-                  <div className="col-span-6 lg:col-span-1">
-                    <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-theme-text-sub mb-1">
+                  {/* QUESTION NUMBER (Auto-sequenced Q.1, Q.2 (a), Q.2 (b), Q.3...) */}
+                  <div className="col-span-3 lg:col-span-1">
+                    <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-slate-900 text-center mb-1">
+                      Q. No
+                    </label>
+                    <div className={`w-full bg-slate-900 border border-slate-900 text-white text-[11px] lg:text-[11px] font-black py-2 lg:py-1.5 px-1 rounded-lg text-center whitespace-nowrap tabular-nums shadow-xs ${!sectionAvailable ? 'opacity-85' : ''}`}>
+                      {questionNumberLabel}
+                    </div>
+                  </div>
+
+                  {/* HEADING (Mobile: 4 cols, Desktop: 1 or 2 cols) */}
+                  <div className={`col-span-4 ${isFixedEnglish ? 'lg:col-span-2' : 'lg:col-span-1'} ${unavailableFieldClass}`}>
+                    <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-slate-900 mb-1">
                       Heading
                     </label>
                     <select
                       value={s.heading || 'None'}
                       onChange={e => handleUpdateSection(s.id, 'heading', e.target.value)}
-                      className="w-full bg-gray-800 text-theme-text-main text-[11px] lg:text-[10px] p-2 lg:p-1.5 rounded-lg border border-gray-700 outline-none focus:border-gold-500 cursor-pointer font-bold"
+                      className="w-full bg-white text-slate-900 text-[11px] lg:text-[10px] p-2 lg:p-1.5 rounded-lg border border-slate-300 outline-none focus:border-slate-900 cursor-pointer font-bold"
                     >
                       {SECTION_HEADINGS.map(h => (
-                        <option key={h} value={h} className="bg-gray-800">{h}</option>
+                        <option key={h} value={h} className="bg-white text-slate-900">{h}</option>
                       ))}
                     </select>
                   </div>
 
-                  {/* TYPE (Mobile: 6 cols, Desktop: 1 col) */}
-                  <div className="col-span-6 lg:col-span-1">
-                    <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-theme-text-sub mb-1">
+                  {/* TYPE (Mobile: 5 cols, Desktop: 1 or 2 cols) */}
+                  <div className={`col-span-5 ${isFixedEnglish ? 'lg:col-span-2' : 'lg:col-span-1'} ${unavailableFieldClass}`}>
+                    <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-slate-900 mb-1">
                       Type
                     </label>
                     {isCustomType ? (
@@ -1006,7 +1339,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                         <input
                           value={s.type}
                           onChange={e => handleUpdateSection(s.id, 'type', e.target.value)}
-                          className="w-full bg-gray-800 text-theme-text-main text-[11px] lg:text-[10px] p-2 lg:p-1.5 rounded-lg border border-gold-500/50 outline-none font-urdu"
+                          className={`w-full text-[11px] lg:text-[10px] p-2 lg:p-1.5 rounded-lg border outline-none font-bold font-urdu ${sectionBorderStyle.typeSelect}`}
                           placeholder="Type..."
                           autoFocus
                         />
@@ -1023,10 +1356,10 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                       <select
                         value={matchedTypeOption || s.type}
                         onChange={e => handleUpdateSection(s.id, 'type', e.target.value)}
-                        className={`w-full bg-gray-800 text-theme-text-main text-[11px] lg:text-[10px] p-2 lg:p-1.5 rounded-lg border border-gray-700 outline-none focus:border-gold-500 cursor-pointer font-bold ${isUrdu(s.type) ? 'font-urdu' : ''}`}
+                        className={`w-full text-[11px] lg:text-[10px] p-2 lg:p-1.5 rounded-lg border outline-none cursor-pointer font-bold ${sectionBorderStyle.typeSelect} ${isUrdu(s.type) ? 'font-urdu' : ''}`}
                       >
                         {typesToRender.map(t => (
-                          <option key={t} value={t} className={`bg-gray-800 ${isUrdu(t) ? 'font-urdu' : ''}`}>
+                          <option key={t} value={t} className={`bg-gray-800 text-theme-text-main ${isUrdu(t) ? 'font-urdu' : ''}`}>
                             {t}
                           </option>
                         ))}
@@ -1034,88 +1367,90 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                     )}
                   </div>
 
-                  {/* DISPLAY TITLES - ENG & URDU (Mobile: 12 cols, Desktop: 3 cols) */}
-                  <div className="col-span-12 lg:col-span-3">
-                    <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-theme-text-sub mb-1">
-                      Display Titles (Eng & Urdu)
-                    </label>
-                    <div className="flex flex-col gap-1.5">
-                      {/* English Title Input */}
-                      <div className="flex gap-1 items-center">
-                        {isCustomTitleMode ? (
-                          <>
-                            <textarea
-                              value={s.title}
-                              onChange={e => handleUpdateSection(s.id, 'title', e.target.value)}
-                              onKeyDown={e => handleTitleKeyDown(e, s.id, 'title')}
-                              className="w-full bg-gray-800 text-theme-text-main text-[11px] lg:text-[10px] p-1.5 rounded-md border border-gold-500/60 outline-none resize-none overflow-hidden min-h-[32px] lg:min-h-[30px]"
-                              placeholder="English Title (e.g. Q2. Attempt any 5 out of 8 questions)"
-                              rows={1}
-                            />
-                            {!isCustomType && (
+                  {/* DISPLAY TITLES - ENG & URDU (Hidden for Fixed English; permanent headings appear in Paper Preview) */}
+                  {!isFixedEnglish && (
+                    <div className={`col-span-12 lg:col-span-2 ${unavailableFieldClass}`}>
+                      <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-slate-900 mb-1">
+                        Display Titles (Eng & Urdu)
+                      </label>
+                      <div className="flex flex-col gap-1.5">
+                        {/* English Title Input */}
+                        <div className="flex gap-1 items-center">
+                          {isCustomTitleMode ? (
+                            <>
+                              <textarea
+                                value={s.title}
+                                onChange={e => handleUpdateSection(s.id, 'title', e.target.value)}
+                                onKeyDown={e => handleTitleKeyDown(e, s.id, 'title')}
+                                className="w-full bg-gray-800 text-theme-text-main text-[11px] lg:text-[10px] p-1.5 rounded-md border border-gold-500/60 outline-none resize-none overflow-hidden min-h-[32px] lg:min-h-[30px]"
+                                placeholder="English Title (e.g. Q2. Attempt any 5 out of 8 questions)"
+                                rows={1}
+                              />
+                              {!isCustomType && (
+                                <button
+                                  type="button"
+                                  onClick={() => setCustomTitleModes(prev => ({ ...prev, [s.id]: false }))}
+                                  className="p-1 text-gold-500 hover:text-[#0F172A] shrink-0"
+                                  title="Switch back to preset titles"
+                                >
+                                  <X size={12} />
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <select
+                                value={s.title}
+                                onChange={e => {
+                                  if (e.target.value === 'OTHER_TITLE') {
+                                    setCustomTitleModes(prev => ({ ...prev, [s.id]: true }));
+                                  } else {
+                                    handleUpdateSection(s.id, 'title', e.target.value);
+                                  }
+                                }}
+                                className="w-full bg-gray-800 text-theme-text-main text-[11px] lg:text-[10px] p-1.5 rounded-md border border-gray-700 outline-none focus:border-gold-500"
+                              >
+                                {suggestions.map(title => (
+                                  <option key={title} value={title} className="bg-gray-800">{title}</option>
+                                ))}
+                                <option value="OTHER_TITLE" className="bg-gray-800">Manual Entry...</option>
+                              </select>
                               <button
                                 type="button"
-                                onClick={() => setCustomTitleModes(prev => ({ ...prev, [s.id]: false }))}
-                                className="p-1 text-gold-500 hover:text-[#0F172A] shrink-0"
-                                title="Switch back to preset titles"
+                                onClick={() => setCustomTitleModes(prev => ({ ...prev, [s.id]: true }))}
+                                className="p-1 bg-white text-slate-900 border border-slate-300 hover:bg-slate-900 hover:text-white rounded shrink-0 transition-colors"
+                                title="Write custom English title"
                               >
-                                <X size={12} />
+                                <Edit size={12} />
                               </button>
-                            )}
-                          </>
-                        ) : (
-                          <>
-                            <select
-                              value={s.title}
-                              onChange={e => {
-                                if (e.target.value === 'OTHER_TITLE') {
-                                  setCustomTitleModes(prev => ({ ...prev, [s.id]: true }));
-                                } else {
-                                  handleUpdateSection(s.id, 'title', e.target.value);
-                                }
-                              }}
-                              className="w-full bg-gray-800 text-theme-text-main text-[11px] lg:text-[10px] p-1.5 rounded-md border border-gray-700 outline-none focus:border-gold-500"
-                            >
-                              {suggestions.map(title => (
-                                <option key={title} value={title} className="bg-gray-800">{title}</option>
-                              ))}
-                              <option value="OTHER_TITLE" className="bg-gray-800">Manual Entry...</option>
-                            </select>
-                            <button
-                              type="button"
-                              onClick={() => setCustomTitleModes(prev => ({ ...prev, [s.id]: true }))}
-                              className="p-1 text-gold-500 hover:bg-gold-500/10 rounded shrink-0"
-                              title="Write custom English title"
-                            >
-                              <Edit size={12} />
-                            </button>
-                          </>
-                        )}
-                      </div>
+                            </>
+                          )}
+                        </div>
 
-                      {/* Urdu Title Input */}
-                      <textarea
-                        value={s.titleUrdu || ''}
-                        onChange={e => handleUpdateSection(s.id, 'titleUrdu', e.target.value)}
-                        onKeyDown={e => handleTitleKeyDown(e, s.id, 'titleUrdu')}
-                        className="w-full bg-gray-800 text-gold-500 text-[11px] lg:text-[10px] p-1.5 rounded-md border border-gray-700 outline-none focus:border-gold-500 font-urdu text-right resize-none overflow-hidden min-h-[32px] lg:min-h-[30px]"
-                        placeholder="اردو عنوان"
-                        dir="rtl"
-                        rows={1}
-                      />
+                        {/* Urdu Title Input */}
+                        <textarea
+                          value={s.titleUrdu || ''}
+                          onChange={e => handleUpdateSection(s.id, 'titleUrdu', e.target.value)}
+                          onKeyDown={e => handleTitleKeyDown(e, s.id, 'titleUrdu')}
+                          className="w-full bg-white text-slate-900 font-semibold text-[11px] lg:text-[10px] p-1.5 rounded-md border border-slate-300 outline-none focus:border-slate-900 font-urdu text-right resize-none overflow-hidden min-h-[32px] lg:min-h-[30px]"
+                          placeholder="اردو عنوان"
+                          dir="rtl"
+                          rows={1}
+                        />
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   {/* MARKS VISIBILITY (Mobile: 3 cols, Desktop: 1 col) */}
-                  <div className="col-span-3 lg:col-span-1">
-                    <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-theme-text-sub text-center mb-1 truncate">
+                  <div className={`col-span-3 lg:col-span-1 ${unavailableFieldClass}`}>
+                    <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-slate-900 text-center mb-1 truncate">
                       Marks Vis.
                     </label>
-                    <div className="flex items-center justify-center gap-1 bg-gray-800 p-1.5 lg:p-1 rounded-lg border border-gray-700">
+                    <div className="flex items-center justify-center gap-1 bg-white p-1.5 lg:p-1 rounded-lg border border-slate-300">
                       <button
                         type="button"
                         onClick={() => handleUpdateSection(s.id, 'hideSectionMarks', !s.hideSectionMarks)}
-                        className={`p-1 rounded transition-colors ${s.hideSectionMarks ? 'text-red-400 bg-red-500/10' : 'text-emerald-400 bg-emerald-500/10'}`}
+                        className={`p-1 rounded transition-colors ${s.hideSectionMarks ? 'text-red-600 bg-red-50' : 'text-emerald-700 bg-emerald-50'}`}
                         title={s.hideSectionMarks ? "Section Total Marks Hidden" : "Section Total Marks Visible"}
                       >
                         {s.hideSectionMarks ? <EyeOff size={13} /> : <Eye size={13} />}
@@ -1123,7 +1458,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                       <button
                         type="button"
                         onClick={() => handleUpdateSection(s.id, 'hideSubPartMarks', !s.hideSubPartMarks)}
-                        className={`p-1 rounded transition-colors ${s.hideSubPartMarks ? 'text-red-400 bg-red-500/10' : 'text-emerald-400 bg-emerald-500/10'}`}
+                        className={`p-1 rounded transition-colors ${s.hideSubPartMarks ? 'text-red-600 bg-red-50' : 'text-emerald-700 bg-emerald-50'}`}
                         title={s.hideSubPartMarks ? "Individual Question Marks Hidden" : "Individual Question Marks Visible"}
                       >
                         <Hash size={13} />
@@ -1132,8 +1467,8 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                   </div>
 
                   {/* TOTAL QS (Mobile: 3 cols, Desktop: 1 col) */}
-                  <div className="col-span-3 lg:col-span-1">
-                    <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-theme-text-sub text-center mb-1 truncate">
+                  <div className={`col-span-3 lg:col-span-1 ${unavailableFieldClass}`}>
+                    <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-slate-900 text-center mb-1 truncate">
                       Total Qs
                     </label>
                     <input
@@ -1146,13 +1481,13 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                         const val = Math.min(maxQs, Math.max(1, parseInt(e.target.value) || 1));
                         handleUpdateSection(s.id, 'questionCount', val);
                       }}
-                      className="w-full bg-gray-800 text-theme-text-main text-[11px] p-1.5 rounded-lg border border-gray-700 text-center outline-none focus:border-gold-500 font-bold"
+                      className="w-full bg-white text-slate-900 text-[11px] p-1.5 rounded-lg border border-slate-300 text-center outline-none focus:border-slate-900 font-bold"
                     />
                   </div>
 
                   {/* ATTEMPT (Mobile: 3 cols, Desktop: 1 col) */}
-                  <div className="col-span-3 lg:col-span-1">
-                    <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-theme-text-sub text-center mb-1 truncate">
+                  <div className={`col-span-3 lg:col-span-1 ${unavailableFieldClass}`}>
+                    <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-slate-900 text-center mb-1 truncate">
                       Attempt
                     </label>
                     <input
@@ -1164,13 +1499,13 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                         const maxAttempt = Math.min(s.questionCount, getMaxQuestionsForType(s.type));
                         handleUpdateSection(s.id, 'attemptCount', Math.min(maxAttempt, Math.max(1, parseInt(e.target.value) || 1)));
                       }}
-                      className="w-full bg-gray-800 text-gold-500 font-bold text-[11px] p-1.5 rounded-lg border border-gray-700 text-center outline-none focus:border-gold-500"
+                      className="w-full bg-white text-slate-900 font-black text-[11px] p-1.5 rounded-lg border border-slate-300 text-center outline-none focus:border-slate-900"
                     />
                   </div>
 
                   {/* MARKS / Q (Mobile: 3 cols, Desktop: 1 col) */}
-                  <div className="col-span-3 lg:col-span-1">
-                    <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-theme-text-sub text-center mb-1 truncate">
+                  <div className={`col-span-3 lg:col-span-1 ${unavailableFieldClass}`}>
+                    <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-slate-900 text-center mb-1 truncate">
                       Marks/Q
                     </label>
                     <input
@@ -1180,13 +1515,13 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                       disabled={isLong && !!(s.subParts && s.subParts.length > 0)}
                       value={s.marksPerQuestion}
                       onChange={e => handleUpdateSection(s.id, 'marksPerQuestion', Math.max(1, parseInt(e.target.value) || 1))}
-                      className={`w-full bg-gray-800 text-theme-text-main text-[11px] p-1.5 rounded-lg border border-gray-700 text-center outline-none focus:border-gold-500 font-bold ${isLong && s.subParts && s.subParts.length > 0 ? 'opacity-50 cursor-not-allowed bg-gray-950' : ''}`}
+                      className={`w-full bg-white text-slate-900 text-[11px] p-1.5 rounded-lg border border-slate-300 text-center outline-none focus:border-slate-900 font-bold ${isLong && s.subParts && s.subParts.length > 0 ? 'opacity-60 cursor-not-allowed bg-slate-100' : ''}`}
                     />
                   </div>
 
                   {/* MANDATORY CHAPTERS (Mobile: 8 cols, Desktop: 2 cols) */}
-                  <div className="col-span-8 lg:col-span-2">
-                    <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-theme-text-sub mb-1">
+                  <div className={`col-span-8 lg:col-span-2 ${unavailableFieldClass}`}>
+                    <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-slate-900 mb-1">
                       Chapters
                     </label>
                     <ChapterSelector
@@ -1201,16 +1536,16 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                   </div>
 
                   {/* ACTIONS (Mobile: 4 cols, Desktop: 1 col) */}
-                  <div className="col-span-4 lg:col-span-1">
-                    <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-theme-text-sub text-center mb-1">
+                  <div className={`col-span-4 lg:col-span-1 ${unavailableFieldClass}`}>
+                    <label className="block lg:hidden text-[9px] font-black uppercase tracking-wider text-slate-900 text-center mb-1">
                       Actions
                     </label>
-                    <div className="flex justify-center items-center gap-1 bg-gray-800/60 lg:bg-transparent p-1 lg:p-0 rounded-lg border border-gray-700/60 lg:border-0">
+                    <div className="flex justify-center items-center gap-1 p-0.5 lg:p-0 rounded-lg">
                       {supportsSubParts && (
                         <button
                           type="button"
                           onClick={() => handleToggleParts(s.id)}
-                          className={`p-1.5 rounded transition-all ${isExpanded ? 'bg-gold-500 text-black' : 'text-gold-500 hover:bg-gold-500/10'}`}
+                          className={`p-1.5 rounded-lg border transition-all ${isExpanded ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-900 border-slate-300 hover:bg-slate-900 hover:text-white'}`}
                           title="Configure Sub-parts (a, b) or Alternatives (OR)"
                         >
                           <ListTree size={15} />
@@ -1219,7 +1554,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                       <button
                         type="button"
                         onClick={() => handleRemoveSection(s.id)}
-                        className="text-red-400 p-1.5 hover:bg-red-500/10 rounded transition-all"
+                        className="bg-white text-red-600 border border-red-300 p-1.5 hover:bg-red-600 hover:text-white rounded-lg transition-all"
                         title="Remove Part"
                       >
                         <Trash2 size={15} />
@@ -1230,29 +1565,29 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
 
                 {/* EXPANDED SUB-PARTS (LONG, ENGLISH MCQS, AND BOARD OR-SECTIONS) */}
                 {supportsSubParts && isExpanded && (
-                  <div className="ml-2 lg:ml-6 p-3 bg-gray-850/80 border border-gold-500/30 rounded-xl animate-fadeIn space-y-2">
-                    <div className="flex justify-between items-center mb-1 text-[10px] font-black uppercase tracking-widest text-gold-500">
+                  <div className={`ml-2 lg:ml-6 p-3 ${sectionBorderStyle.subPartsWrapper} rounded-xl animate-fadeIn space-y-2`}>
+                    <div className="flex justify-between items-center mb-1 text-[10px] font-black uppercase tracking-widest text-slate-900">
                       <div className="flex items-center gap-2">
-                        <span>Manage Sub-parts for Question {idx + 1} ({s.type})</span>
+                        <span>Manage Sub-parts for {questionNumberLabel} ({s.type})</span>
                       </div>
                       <button
                         type="button"
                         onClick={() => handleAddPart(s.id)}
-                        className="bg-gold-500/10 text-gold-500 border border-gold-500/30 px-2.5 py-0.5 rounded hover:bg-gold-500 hover:text-black transition-all flex items-center gap-1 text-[10px]"
+                        className="bg-slate-900 text-white border border-slate-900 px-2.5 py-0.5 rounded hover:bg-slate-800 transition-all flex items-center gap-1 text-[10px] font-bold"
                       >
                         <Plus size={10} /> Add Part
                       </button>
                     </div>
 
                     <div className="space-y-2 lg:space-y-1.5">
-                      <div className="hidden lg:grid lg:grid-cols-12 gap-2 text-[8px] font-black uppercase text-theme-text-sub tracking-tighter px-1">
-                        <div className="col-span-2 text-center">Type</div>
-                        <div className="col-span-2">Instructions</div>
+                      <div className="hidden lg:grid lg:grid-cols-12 gap-2 text-[8px] font-black uppercase text-slate-900 tracking-tighter px-1">
+                        <div className={`${is9thEnglish ? 'col-span-3' : 'col-span-2'} text-center`}>Type</div>
+                        {!is9thEnglish && <div className="col-span-2">Instructions</div>}
                         <div className="col-span-1 text-center">Marks</div>
-                        <div className="col-span-1 text-center">Total Qs</div>
-                        <div className="col-span-1 text-center">Attempt</div>
+                        <div className={`${is9thEnglish ? 'col-span-2' : 'col-span-1'} text-center`}>Total Qs</div>
+                        <div className={`${is9thEnglish ? 'col-span-2' : 'col-span-1'} text-center`}>Attempt</div>
                         <div className="col-span-2 text-center">Chapters</div>
-                        <div className="col-span-2 text-center">Alternative?</div>
+                        <div className={`${is9thEnglish ? 'col-span-1' : 'col-span-2'} text-center`}>Alternative?</div>
                         <div className="col-span-1 text-center">Action</div>
                       </div>
 
@@ -1260,113 +1595,133 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                         const basePartTypes = (isMCQ && isEnglishSubject)
                           ? topicEnglishMcqSubtypes
                           : typesToRender;
-                        const partTypes = deduplicateTypes([
-                          ...basePartTypes,
-                          ...(part.type ? [part.type] : [])
-                        ]);
+                        const partTypes = is10thEnglish
+                          ? (isMCQ ? [...ENGLISH_MCQ_SUBTYPES] : [...ENGLISH_10TH_ALLOWED_TYPES])
+                          : deduplicateTypes([
+                              ...basePartTypes,
+                              ...(part.type ? [part.type] : [])
+                            ]);
                         const matchedPartType = partTypes.find(
                           pt => pt.toLowerCase() === (part.type || s.type || '').trim().toLowerCase()
                         );
                         const maxPartQuestions = getMaxQuestionsForType(part.type || s.type);
+                        const partBorderStyle = getSectionBoxBorderStyles(part.type || s.type);
+                        const partAvailable = isSubPartAvailable(s, part);
 
                         return (
-                          <div key={part.id} className="grid grid-cols-12 gap-2 items-center bg-gray-950/40 p-2.5 lg:p-2 rounded-lg border border-gray-700/50">
-                            <div className="col-span-6 lg:col-span-2">
-                              <label className="block lg:hidden text-[8px] font-black uppercase text-theme-text-sub mb-0.5">Type</label>
-                              <select
-                                value={matchedPartType || part.type || s.type}
-                                onChange={e => handleUpdatePart(s.id, part.id, 'type', e.target.value)}
-                                className="w-full bg-gray-900 border border-gray-700 rounded p-1 text-[10px] text-theme-text-main outline-none focus:border-gold-500 font-bold"
-                              >
-                                {partTypes.map(pt => (
-                                  <option key={pt} value={pt} className="bg-gray-800">{pt}</option>
-                                ))}
-                              </select>
-                            </div>
+                          <div
+                            key={part.id}
+                            className={`relative group ${!partAvailable ? 'cursor-not-allowed' : ''}`}
+                            title={!partAvailable ? 'Content not selected' : undefined}
+                          >
+                            {!partAvailable && (
+                              <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute inset-0 z-30 flex items-center justify-center rounded-lg bg-slate-900/15">
+                                <div className="bg-slate-900 text-white text-[11px] font-black tracking-wide px-3 py-1 rounded-lg shadow-xl border border-white/25 flex items-center gap-1.5">
+                                  <AlertTriangle size={12} className="text-amber-400 shrink-0" />
+                                  <span>Content not selected</span>
+                                </div>
+                              </div>
+                            )}
+                            <div className={`grid grid-cols-12 gap-2 items-center p-2.5 lg:p-2 rounded-lg ${partBorderStyle.subPartRow} ${!partAvailable ? 'blur-[1.5px] opacity-55 saturate-50 pointer-events-none select-none' : ''}`}>
+                              <div className={is9thEnglish ? 'col-span-12 lg:col-span-3' : 'col-span-6 lg:col-span-2'}>
+                                <label className="block lg:hidden text-[8px] font-black uppercase text-slate-900 mb-0.5">Type</label>
+                                <select
+                                  value={matchedPartType || part.type || s.type}
+                                  onChange={e => handleUpdatePart(s.id, part.id, 'type', e.target.value)}
+                                  className={`w-full border rounded p-1 text-[10px] outline-none font-bold ${partBorderStyle.typeSelect}`}
+                                >
+                                  {partTypes.map(pt => (
+                                    <option key={pt} value={pt} className="bg-white text-slate-900">{pt}</option>
+                                  ))}
+                                </select>
+                              </div>
 
-                            <div className="col-span-6 lg:col-span-2">
-                              <label className="block lg:hidden text-[8px] font-black uppercase text-theme-text-sub mb-0.5">Instructions</label>
-                              <input
-                                value={part.label}
-                                onChange={e => handleUpdatePart(s.id, part.id, 'label', e.target.value)}
-                                className="w-full bg-gray-900 border border-gray-700 rounded p-1 text-[10px] text-theme-text-main outline-none focus:border-gold-500"
-                                placeholder="Instruction Text"
-                              />
-                            </div>
+                              {!is9thEnglish && (
+                                <div className="col-span-6 lg:col-span-2">
+                                  <label className="block lg:hidden text-[8px] font-black uppercase text-slate-900 mb-0.5">Instructions</label>
+                                  <input
+                                    value={part.label}
+                                    onChange={e => handleUpdatePart(s.id, part.id, 'label', e.target.value)}
+                                    className="w-full bg-white border border-slate-300 rounded p-1 text-[10px] text-slate-900 font-semibold outline-none focus:border-slate-900"
+                                    placeholder="Instruction Text"
+                                  />
+                                </div>
+                              )}
 
-                            <div className="col-span-4 lg:col-span-1">
-                              <label className="block lg:hidden text-[8px] font-black uppercase text-theme-text-sub text-center mb-0.5">Marks</label>
-                              <input
-                                type="number"
-                                value={part.marks}
-                                onChange={e => handleUpdatePart(s.id, part.id, 'marks', parseInt(e.target.value) || 0)}
-                                className="w-full bg-gray-900 border border-gray-700 rounded p-1 text-[10px] text-gold-500 font-black text-center outline-none focus:border-gold-500"
-                              />
-                            </div>
+                              <div className="col-span-4 lg:col-span-1">
+                                <label className="block lg:hidden text-[8px] font-black uppercase text-slate-900 text-center mb-0.5">Marks</label>
+                                <input
+                                  type="number"
+                                  value={part.marks}
+                                  onChange={e => handleUpdatePart(s.id, part.id, 'marks', parseInt(e.target.value) || 0)}
+                                  className="w-full bg-white border border-slate-300 rounded p-1 text-[10px] text-slate-900 font-black text-center outline-none focus:border-slate-900"
+                                />
+                              </div>
 
-                            <div className="col-span-4 lg:col-span-1">
-                              <label className="block lg:hidden text-[8px] font-black uppercase text-theme-text-sub text-center mb-0.5">Total Qs</label>
-                              <input
-                                type="number"
-                                min="1"
-                                max={maxPartQuestions}
-                                value={part.questionCount || 0}
-                                onChange={e => handleUpdatePart(s.id, part.id, 'questionCount', Math.min(maxPartQuestions, Math.max(1, parseInt(e.target.value) || 1)))}
-                                className="w-full bg-gray-900 border border-gray-700 rounded p-1 text-[10px] text-theme-text-main font-bold text-center outline-none focus:border-gold-500"
-                              />
-                            </div>
+                              <div className={`col-span-4 ${is9thEnglish ? 'lg:col-span-2' : 'lg:col-span-1'}`}>
+                                <label className="block lg:hidden text-[8px] font-black uppercase text-slate-900 text-center mb-0.5">Total Qs</label>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  max={maxPartQuestions}
+                                  value={part.questionCount || 0}
+                                  onChange={e => handleUpdatePart(s.id, part.id, 'questionCount', Math.min(maxPartQuestions, Math.max(1, parseInt(e.target.value) || 1)))}
+                                  className="w-full bg-white border border-slate-300 rounded p-1 text-[10px] text-slate-900 font-bold text-center outline-none focus:border-slate-900"
+                                />
+                              </div>
 
-                            <div className="col-span-4 lg:col-span-1">
-                              <label className="block lg:hidden text-[8px] font-black uppercase text-theme-text-sub text-center mb-0.5">Attempt</label>
-                              <input
-                                type="number"
-                                min="1"
-                                max={Math.min(part.questionCount || maxPartQuestions, maxPartQuestions)}
-                                value={part.attemptCount || 0}
-                                onChange={e => handleUpdatePart(s.id, part.id, 'attemptCount', Math.min(part.questionCount || maxPartQuestions, maxPartQuestions, Math.max(1, parseInt(e.target.value) || 1)))}
-                                className="w-full bg-gray-900 border border-gray-700 rounded p-1 text-[10px] text-gold-500 font-bold text-center outline-none focus:border-gold-500"
-                              />
-                            </div>
+                              <div className={`col-span-4 ${is9thEnglish ? 'lg:col-span-2' : 'lg:col-span-1'}`}>
+                                <label className="block lg:hidden text-[8px] font-black uppercase text-slate-900 text-center mb-0.5">Attempt</label>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  max={Math.min(part.questionCount || maxPartQuestions, maxPartQuestions)}
+                                  value={part.attemptCount || 0}
+                                  onChange={e => handleUpdatePart(s.id, part.id, 'attemptCount', Math.min(part.questionCount || maxPartQuestions, maxPartQuestions, Math.max(1, parseInt(e.target.value) || 1)))}
+                                  className="w-full bg-white border border-slate-300 rounded p-1 text-[10px] text-slate-900 font-black text-center outline-none focus:border-slate-900"
+                                />
+                              </div>
 
-                            <div className="col-span-6 lg:col-span-2">
-                              <label className="block lg:hidden text-[8px] font-black uppercase text-theme-text-sub mb-0.5">Chapters</label>
-                              <ChapterSelector
-                                id={part.id}
-                                selectedChapters={part.specificChapters || []}
-                                availableChapters={availableChapters}
-                                onChange={chapters => handleUpdatePart(s.id, part.id, 'specificChapters', chapters)}
-                                isOpen={openChapterDropdownId === part.id}
-                                onToggle={() => setOpenChapterDropdownId(openChapterDropdownId === part.id ? null : part.id)}
-                                emptyLabel={`All Selected (${availableChapters.length})`}
-                              />
-                            </div>
+                              <div className="col-span-6 lg:col-span-2">
+                                <label className="block lg:hidden text-[8px] font-black uppercase text-slate-900 mb-0.5">Chapters</label>
+                                <ChapterSelector
+                                  id={part.id}
+                                  selectedChapters={part.specificChapters || []}
+                                  availableChapters={availableChapters}
+                                  onChange={chapters => handleUpdatePart(s.id, part.id, 'specificChapters', chapters)}
+                                  isOpen={openChapterDropdownId === part.id}
+                                  onToggle={() => setOpenChapterDropdownId(openChapterDropdownId === part.id ? null : part.id)}
+                                  emptyLabel={`All Selected (${availableChapters.length})`}
+                                />
+                              </div>
 
-                            <div className="col-span-4 lg:col-span-2 flex flex-col lg:flex-row justify-center items-center">
-                              <label className="block lg:hidden text-[8px] font-black uppercase text-theme-text-sub mb-0.5">Alternative?</label>
-                              {pIdx > 0 ? (
+                              <div className={`col-span-4 ${is9thEnglish ? 'lg:col-span-1' : 'lg:col-span-2'} flex flex-col lg:flex-row justify-center items-center`}>
+                                <label className="block lg:hidden text-[8px] font-black uppercase text-slate-900 mb-0.5">Alternative?</label>
+                                {pIdx > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpdatePart(s.id, part.id, 'isAlternative', !part.isAlternative)}
+                                    className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tighter transition-all ${part.isAlternative ? 'bg-slate-900 text-white border border-slate-900' : 'bg-white text-slate-800 border border-slate-300 hover:bg-slate-900 hover:text-white'}`}
+                                  >
+                                    {part.isAlternative ? <Check size={10} /> : null}
+                                    {part.isAlternative ? 'OR' : 'Seq'}
+                                  </button>
+                                ) : (
+                                  <span className="lg:hidden text-[9px] text-slate-700 font-bold">—</span>
+                                )}
+                              </div>
+
+                              <div className="col-span-2 lg:col-span-1 flex flex-col lg:flex-row justify-center items-center">
+                                <label className="block lg:hidden text-[8px] font-black uppercase text-slate-900 mb-0.5">Action</label>
                                 <button
                                   type="button"
-                                  onClick={() => handleUpdatePart(s.id, part.id, 'isAlternative', !part.isAlternative)}
-                                  className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tighter transition-all ${part.isAlternative ? 'bg-gold-500 text-black border-gold-500' : 'bg-gray-800 text-theme-text-sub border border-gray-700 hover:text-theme-text-main'}`}
+                                  onClick={() => handleRemovePart(s.id, part.id)}
+                                  className="bg-white text-red-600 border border-red-300 p-1 hover:bg-red-600 hover:text-white rounded-lg transition-all"
+                                  title="Remove sub-part"
                                 >
-                                  {part.isAlternative ? <Check size={10} /> : null}
-                                  {part.isAlternative ? 'OR (Alternative)' : 'Sequential'}
+                                  <Trash2 size={13} />
                                 </button>
-                              ) : (
-                                <span className="lg:hidden text-[9px] text-gray-500 font-bold">—</span>
-                              )}
-                            </div>
-
-                            <div className="col-span-2 lg:col-span-1 flex flex-col lg:flex-row justify-center items-center">
-                              <label className="block lg:hidden text-[8px] font-black uppercase text-theme-text-sub mb-0.5">Action</label>
-                              <button
-                                type="button"
-                                onClick={() => handleRemovePart(s.id, part.id)}
-                                className="text-red-400 p-1 hover:bg-red-500/10 rounded transition-all"
-                                title="Remove sub-part"
-                              >
-                                <Trash2 size={13} />
-                              </button>
+                              </div>
                             </div>
                           </div>
                         );
@@ -1396,7 +1751,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
               type="button"
               variant="primary"
               onClick={handleApply}
-              disabled={isSaving || sections.length === 0}
+              disabled={isSaving || isLoadingQuestionPool || activeSectionsPreview.length === 0}
               className="!w-auto px-5 text-xs h-9 font-black"
             >
               <span>{isSaving ? "Saving..." : "Use Pattern & Generate Paper"}</span>

@@ -129,6 +129,12 @@ export interface PaperPatternSection {
   marksPerQuestion: number;
   subParts?: PaperPatternSectionPart[];
   specificChapters?: string[]; // Mandatory chapter numbers e.g. ["1", "2"]
+  fixedHeading?: boolean; // Permanent heading (preserve exact wording/casing; hide heading inputs in CustomPatternModal)
+  hideMainHeading?: boolean; // Hide top section title bar in Paper Preview (e.g., 9th English Q.6)
+  firstPartPrefix?: string; // Inline bold prefix before the first sub-part (e.g., "Q6.")
+  alternativeFooterText?: string; // Optional "(Alternative)" line rendered below questions in the section box (e.g., 9th English Q.8)
+  alternativeFooterHeader?: string; // Optional header above alternative footer line (e.g., "Alternative Question for Foreign / English Medium Candidates:")
+  alternativeFooterPrefix?: string; // Optional custom prefix instead of "(Alternative)" (e.g., "Q.8:")
 }
 
 export interface PaperPattern {
@@ -164,6 +170,8 @@ export interface SavedPaper {
   fontSize?: number;
   lineSpacing?: number; // Spacing between questions (0-10 scale)
   timeAllowed?: string; // New: stored from pattern
+  objectiveTime?: string; // Separate time allowed for Objective (MCQs) when pageBreakAfterMCQ is ON
+  subjectiveTime?: string; // Separate time allowed for Subjective part when pageBreakAfterMCQ is ON
   paperCode?: string; // Automatic 4-digit code
   pageBreakAfterMCQ?: boolean; // Separate MCQs onto page 1, subjective on page 2
   headerStyle?: 'default' | 'sba' | 'layout3' | 'layout4' | 'layout5' | 'layout6' | 'layout7' | 'layout8';

@@ -1,6 +1,13 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { BubbleSheetPosition, InstituteProfile, PaperPatternSection, Question } from '../types';
 import { renderFormattedTextWithLatex } from '../services/latexTableRenderer';
+import { matchesQuestionType } from '../services/questionTypeService';
+import {
+  is9thEnglishClass,
+  is10thEnglishClass,
+  applyFixed9thEnglishHeadings,
+  applyFixed10thEnglishHeadings
+} from '../services/punjabEnglishBoardPatterns';
 
 interface PrintablePaperProps {
   instituteProfile?: InstituteProfile;
@@ -15,6 +22,8 @@ interface PrintablePaperProps {
   baseFontSize?: number;
   lineSpacing?: number; // 0-10 scale
   timeAllowed?: string;
+  objectiveTime?: string;
+  subjectiveTime?: string;
   paperCode?: string;
   chaptersDisplay?: string;
   headerStyle?: 'default' | 'sba' | 'layout3' | 'layout4' | 'layout5' | 'layout6' | 'layout7' | 'layout8';
@@ -22,6 +31,7 @@ interface PrintablePaperProps {
   bubbleSheetPosition?: BubbleSheetPosition;
   watermarkOpacity?: number;
   papersPerSheet?: 1 | 2;
+  isPaidUser?: boolean;
 }
 
 declare global {
@@ -91,7 +101,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
   classLevel,
   subject = '',
   totalMarks,
-  sections = [],
+  sections: rawSections = [],
   questions = [],
   layoutMode,
   medium = 'English',
@@ -99,17 +109,30 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
   baseFontSize = 13,
   lineSpacing = 0,
   timeAllowed = '2:00 Hours',
+  objectiveTime = '20 Mins',
+  subjectiveTime,
   paperCode,
   chaptersDisplay,
   headerStyle = 'default',
   pageBreakAfterMCQ = false,
   bubbleSheetPosition = 'above_mcq',
   watermarkOpacity,
-  papersPerSheet = 1
+  papersPerSheet = 1,
+  isPaidUser = false
 }) => {
+  const sections = useMemo(() => {
+    if (is9thEnglishClass(classLevel, subject)) {
+      return applyFixed9thEnglishHeadings(rawSections);
+    }
+    if (is10thEnglishClass(classLevel, subject)) {
+      return applyFixed10thEnglishHeadings(rawSections);
+    }
+    return rawSections;
+  }, [classLevel, subject, rawSections]);
   const isTwoPerSheet = papersPerSheet === 2 || layoutMode === 2;
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
   const [pageBreakMap, setPageBreakMap] = useState<Record<string, { endedPage: number; nextPage: number; isManual?: boolean }>>({});
   const [pageSummary, setPageSummary] = useState<{ totalPages: number; lastPageUsedPercent: number }>({ totalPages: 1, lastPageUsedPercent: 45 });
   const [anchorLayouts, setAnchorLayouts] = useState<Record<string, { centerOffset: number; wmSize: number }>>({});
@@ -264,7 +287,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
 
   useEffect(() => {
     const calculatePagination = () => {
-      const container = containerRef.current;
+      const container = isTwoPerSheet ? measureRef.current : containerRef.current;
       if (!container) return;
 
       const containerRect = container.getBoundingClientRect();
@@ -302,6 +325,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
       const mainHeaderHeightPx = mainHeaderEl
         ? mainHeaderEl.getBoundingClientRect().height
         : 95 * scaleRatio;
+      const repeatedHeaderOffsetPx = pageBreakAfterMCQ ? mainHeaderHeightPx : 0;
 
       const copy1El = container.querySelector('[data-copy-wrapper="0"]') as HTMLElement | null;
       const copy1PureHeight = copy1El
@@ -362,7 +386,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
               isManual: true
             };
             currentPage += 1;
-            currentPageStartY = vTop - mainHeaderHeightPx;
+            currentPageStartY = vTop - repeatedHeaderOffsetPx;
             continue;
           }
 
@@ -373,7 +397,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
               isManual: false
             };
             currentPage += 1;
-            currentPageStartY = vTop - mainHeaderHeightPx;
+            currentPageStartY = vTop - repeatedHeaderOffsetPx;
           }
           continue;
         }
@@ -390,7 +414,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
             isManual: true
           };
           currentPage += 1;
-          currentPageStartY = vTop - mainHeaderHeightPx;
+          currentPageStartY = vTop - repeatedHeaderOffsetPx;
           continue;
         }
 
@@ -401,7 +425,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
             isManual: false
           };
           currentPage += 1;
-          currentPageStartY = vTop - mainHeaderHeightPx;
+          currentPageStartY = vTop - repeatedHeaderOffsetPx;
         }
       }
 
@@ -438,7 +462,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
       clearTimeout(t2);
       window.removeEventListener('resize', calculatePagination);
     };
-  }, [questions, sections, baseFontSize, lineSpacing, medium, showAnswerKey, headerStyle, pageBreakAfterMCQ, bubbleSheetPosition, classLevel, subject, timeAllowed, paperCode, isTwoPerSheet, measureWatermarkAnchors]);
+  }, [questions, sections, baseFontSize, lineSpacing, medium, showAnswerKey, headerStyle, pageBreakAfterMCQ, bubbleSheetPosition, classLevel, subject, timeAllowed, objectiveTime, subjectiveTime, paperCode, isTwoPerSheet, measureWatermarkAnchors]);
 
   useEffect(() => {
     const t = setTimeout(measureWatermarkAnchors, 25);
@@ -481,7 +505,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
   const urduFontStack = "'Jameel Noori Nastaleeq', 'Noto Nastaliq Urdu', serif";
   const englishFontStack = "'Times New Roman', serif";
 
-  const styles = getLayoutStyles(isTwoPerSheet ? 2 : layoutMode, baseFontSize);
+  const styles = getLayoutStyles(1, baseFontSize);
   const fontFamily = englishFontStack;
   
   // Dynamic Spacing Calculation (-10 to 10 scale, 0 is compact default — NEVER negative margins so questions/lines never overlap)
@@ -660,18 +684,26 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
 
   const hasQuestions = questions && questions.length > 0;
 
-  // Collect ordered MCQ questions and locate first/last MCQ sections
+  // Collect ordered MCQ questions and locate first/last MCQ sections (matching exact type aliases & MCQ options)
+  const isEnglishPaperRoot = (subject || '').toLowerCase().includes('english');
+  const getSectionQuestionsRoot = (sec: PaperPatternSection): Question[] =>
+    questions.filter(
+      q =>
+        q.targetSectionId === sec.id ||
+        (!q.targetSectionId && matchesQuestionType(q.type, sec.type, isEnglishPaperRoot))
+    );
+  const isObjectiveSectionRoot = (sec: PaperPatternSection, secQs: Question[]): boolean =>
+    (sec.type || '').toUpperCase() === 'MCQ' ||
+    matchesQuestionType(sec.type, 'MCQ', isEnglishPaperRoot) ||
+    secQs.some(q => (q.options && q.options.length > 0) || (q.optionsUrdu && q.optionsUrdu.length > 0));
+
   let firstMCQSectionId: string | null = null;
   let lastMCQSectionId: string | null = null;
   const orderedMCQQuestions: Question[] = [];
   sections.forEach(sec => {
-    if ((sec.type || '').toUpperCase() !== 'MCQ') return;
-    const secQs = questions.filter(
-      q =>
-        q.targetSectionId === sec.id ||
-        (!q.targetSectionId && (q.type === sec.type || q.type?.toUpperCase() === sec.type?.toUpperCase()))
-    );
+    const secQs = getSectionQuestionsRoot(sec);
     if (secQs.length === 0) return;
+    if (!isObjectiveSectionRoot(sec, secQs)) return;
     if (!firstMCQSectionId) firstMCQSectionId = sec.id;
     lastMCQSectionId = sec.id;
 
@@ -723,16 +755,17 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
     return null;
   };
 
-  // Find the first non-MCQ section that has questions and occurs after an MCQ section
+  // Find the first Subjective (non-MCQ) section that has questions and occurs after an Objective (MCQ) section
   let firstSubjectiveSectionId: string | null = null;
   if (hasMCQWithQuestions) {
     let foundMCQ = false;
     for (const s of sections) {
-      const hasQ = questions.some(q => q.targetSectionId === s.id || (!q.targetSectionId && (q.type === s.type || q.type?.toUpperCase() === s.type?.toUpperCase())));
-      if (!hasQ) continue;
-      if ((s.type || '').toUpperCase() === 'MCQ') {
+      const secQs = getSectionQuestionsRoot(s);
+      if (secQs.length === 0) continue;
+      const isObj = isObjectiveSectionRoot(s, secQs);
+      if (isObj) {
         foundMCQ = true;
-      } else if (foundMCQ && (s.type || '').toUpperCase() !== 'MCQ') {
+      } else if (foundMCQ && !isObj) {
         firstSubjectiveSectionId = s.id;
         break;
       }
@@ -777,8 +810,23 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
     );
   };
 
-  const renderPaperHeader = () => {
+  const renderPaperHeader = (partType?: 'objective' | 'subjective') => {
     const showLogo = Boolean(displayLogoUrl && instituteProfile?.showLogoOnPapers);
+    const resolvedHeaderTime = pageBreakAfterMCQ
+      ? partType === 'subjective'
+        ? (subjectiveTime || timeAllowed)
+        : partType === 'objective'
+          ? (objectiveTime || '20 Mins')
+          : timeAllowed
+      : timeAllowed;
+    const partLabel = pageBreakAfterMCQ
+      ? partType === 'objective'
+        ? 'Objective'
+        : partType === 'subjective'
+          ? 'Subjective'
+          : 'Subjective'
+      : 'Subjective';
+
     if (headerStyle === 'sba') {
       return (
         <div className="border border-black p-1.5 mb-2 relative z-10" style={{ borderColor: '#000000', fontFamily: englishFontStack, lineHeight: '1.35' }} dir="ltr">
@@ -794,7 +842,9 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
               <h1 style={{ fontSize: '15px' }} className="font-bold uppercase text-black m-0">School Base Assessment (SBA)</h1>
               <h2 style={{ fontSize: '14px' }} className="font-bold text-black mt-0.5 m-0">GRADE-{classLevel.replace(/\D/g,'') || '8'}</h2>
               <h2 style={{ fontSize: '14px' }} className="font-bold text-black uppercase mt-0.5 m-0">SUBJECT: {subject}</h2>
-              <p style={{ fontSize: '11px' }} className="font-bold mt-0.5 mb-0 text-black">[{sections.map((s, i) => `Part ${String.fromCharCode(65+i)}: ${s.attemptCount * s.marksPerQuestion} Marks`).join(' ')} Total: {totalMarks} Marks]</p>
+              <p style={{ fontSize: '11px' }} className="font-bold mt-0.5 mb-0 text-black">
+                [{sections.map((s, i) => `Part ${String.fromCharCode(65+i)}: ${s.attemptCount * s.marksPerQuestion} Marks`).join(' ')} Total: {totalMarks} Marks{pageBreakAfterMCQ ? ` • Time: ${resolvedHeaderTime}` : ''}]
+              </p>
             </div>
             <div className="w-16 h-16 flex-shrink-0 flex flex-col justify-between">
                <div className="w-14 h-14 border border-black p-0.5 ml-auto"><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkAQMAAABKLAcXAAAABlBMVEX///8AAABVwtN+AAAACXBIWXMAAA7EAAAOxAGVKw4bAAABPElEQVQ4jZXUMY6EIBQG4Ecs7OACRq9BYeKVsNtK6KabuRLJFF7DiRfAjsLw73Nnd7NTLCNUfomE5/sfEr0sCwhP3Zw6YMnKUK3ugbc0JPIacRFwDz81w1YodXcimjOi3iaa3oork72C/63zpPjbZW8e8/WnE//q2ca2Tn+aekYWF+wm6XGdZV5qoY1zQOgiV5bTuD9zEGvkE85LwW2cw5G0zIuPEndH2lRzyMuu7shhAI7KCsQzsSvMVxoCZcWjg90KLysvSzQCmzeLJqpDXlMVQ8+PqYs8SzmZxgqEVqtd874C0QcNLtVYtMxrXGpZuS4qRJ66nHhJso8oaSjS11yrVKfm2ev/xXeFE2tpIm5UgY5bvBvghpjey3NuoZqxvNUx/lzh975zOv5Z4O7eVsi8+H1Wqw3pUKKX9QnB/E40GAtouwAAAABJRU5ErkJggg==" alt="QR Code" className="w-full h-full object-contain" /></div>
@@ -853,7 +903,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                 <td className="border border-black font-bold p-1 bg-black/5">Syllabus</td>
                 <td colSpan={5} className="border border-black p-1">{chaptersDisplay || ''}</td>
                 <td className="border border-black font-bold p-1 bg-black/5">Time</td>
-                <td className="border border-black p-1 font-bold text-center">{timeAllowed}</td>
+                <td className="border border-black p-1 font-bold text-center">{resolvedHeaderTime}</td>
               </tr>
             </tbody>
           </table>
@@ -877,11 +927,11 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
               </div>
               <div className="flex border-b-[1.5px] border-black h-1/3">
                 <div className="w-1/2 p-1 font-bold text-[11px] border-r-[1.5px] border-black flex items-center text-black">Paper Type:</div>
-                <div className="w-1/2 p-1 text-[11px] font-bold flex items-center text-black">Subjective</div>
+                <div className="w-1/2 p-1 text-[10px] font-bold flex items-center text-black">{partLabel}</div>
               </div>
               <div className="flex h-1/3">
-                <div className="w-1/2 p-1 font-bold text-[11px] border-r-[1.5px] border-black flex items-center text-black">Paper Date:</div>
-                <div className="w-1/2 p-1"></div>
+                <div className="w-1/2 p-1 font-bold text-[11px] border-r-[1.5px] border-black flex items-center text-black">Time:</div>
+                <div className="w-1/2 p-1 text-[10px] font-bold flex items-center text-black">{resolvedHeaderTime}</div>
               </div>
             </div>
             
@@ -936,7 +986,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                     <td className="p-1 border-r border-black w-1/4">Name:</td>
                     <td className="p-1 border-r border-black w-1/4">Roll:</td>
                     <td className="p-1 border-r border-black w-1/4">Section:</td>
-                    <td className="p-1 w-1/4">Time: <span className="font-bold ml-1">{timeAllowed}</span></td>
+                    <td className="p-1 w-1/4">Time: <span className="font-bold ml-1">{resolvedHeaderTime}</span></td>
                  </tr>
                  <tr>
                     <td className="p-1 border-r border-black w-1/4">Date:</td>
@@ -965,7 +1015,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
            <div style={{ fontSize: '11px', lineHeight: '1.35' }} className="flex justify-between border-t-[2px] border-black pt-1.5 font-bold text-black uppercase">
               <span>Class: {classLevel}</span>
               <span>Subject: {subject}</span>
-              <span>Time: {timeAllowed}</span>
+              <span>Time: {resolvedHeaderTime}</span>
               <span>Marks: {totalMarks}</span>
            </div>
         </div>
@@ -988,7 +1038,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
               <div>Name:</div><div className="border-b border-black min-h-[18px]"></div>
               <div>Class:</div><div className="border-b border-black flex items-center pb-0.5 min-h-[18px]">{classLevel}</div>
               <div>Subject:</div><div className="border-b border-black flex items-center uppercase pb-0.5 min-h-[18px]">{subject}</div>
-              <div>Date:</div><div className="border-b border-black min-h-[18px]"></div>
+              <div>{pageBreakAfterMCQ ? 'Time:' : 'Date:'}</div><div className="border-b border-black flex items-center pb-0.5 min-h-[18px]">{pageBreakAfterMCQ ? resolvedHeaderTime : ''}</div>
            </div>
         </div>
       );
@@ -1004,7 +1054,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
               </div>
               <div className="text-right flex flex-col">
                  <span style={{ fontSize: '14px', lineHeight: '1.25' }} className="font-bold uppercase">{subject}</span>
-                 <span style={{ fontSize: '10px', lineHeight: '1.3' }}>Max Marks: {totalMarks}</span>
+                 <span style={{ fontSize: '10px', lineHeight: '1.3' }}>Max Marks: {totalMarks} • Time: {resolvedHeaderTime}</span>
               </div>
            </div>
            <div style={{ fontSize: '11px', lineHeight: '1.35' }} className="p-2 bg-white text-black flex justify-between items-end font-bold">
@@ -1036,7 +1086,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
         <div style={{ fontSize: styles.headerInfo, borderTop: '1px solid #000000', lineHeight: '1.35' }} className="flex justify-between items-center font-bold py-1 px-1 uppercase tracking-tighter text-black">
           <span>Class: <span className="font-normal">{classLevel}</span></span>
           <span>Subject: <span className="font-normal">{subject}</span></span>
-          <span>Time: <span className="font-normal">{timeAllowed}</span></span>
+          <span>Time: <span className="font-normal">{resolvedHeaderTime}</span></span>
           <div className="flex gap-2 items-center">
             <span>Total Marks: <span className="font-normal">{totalMarks}</span></span>
             {paperCode && <span>Paper Code: <span className="font-bold border-2 px-1 py-0 rounded ml-0.5" style={{ borderColor: '#000000' }}>{paperCode}</span></span>}
@@ -1054,16 +1104,103 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
     );
   };
 
-  const renderBubbleSheet = (blockId: string) => {
+  const renderBubbleSheetBox = (blockId: string) => {
     if (!hasMCQWithQuestions || totalMCQCount <= 0 || bubbleSheetPosition === 'none') return null;
 
-    const bBreak = pageBreakMap[blockId];
     const colCount =
       totalMCQCount <= 6
         ? Math.max(totalMCQCount, 6)
         : totalMCQCount === 12
         ? 6
         : 7;
+
+    return (
+      <div
+        data-block-id={blockId}
+        dir="ltr"
+        style={{ fontFamily: englishFontStack, lineHeight: '1.25' }}
+        className="border-[1.5px] border-black rounded-sm px-1.5 py-1 my-1 bg-white text-black break-inside-avoid"
+      >
+        <div className="flex items-center justify-between border-b border-black pb-0.5 mb-1 gap-2">
+          <div className="flex items-center gap-2">
+            <span className="font-black uppercase tracking-wider text-[10px] text-black">
+              BUBBLE SHEET (MCQs: 1–{totalMCQCount})
+            </span>
+            <span className="inline-flex items-center gap-1 text-[9px] font-bold text-black">
+              <span>Correct:</span>
+              <svg width="11" height="11" viewBox="0 0 12 12" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', verticalAlign: 'middle' }}>
+                <circle cx="6" cy="6" r="5" fill="#000000" stroke="#000000" strokeWidth="1" />
+              </svg>
+            </span>
+          </div>
+          {medium === 'Urdu' || medium === 'Both' ? (
+            <span
+              dir="rtl"
+              style={{ fontFamily: urduFontStack, lineHeight: '1.35' }}
+              className="text-[11px] font-bold text-black text-right"
+            >
+              درست جواب کے دائرے کو نیلے یا کالے پین سے مکمل پر کریں۔
+            </span>
+          ) : (
+            <span className="text-[9px] font-bold text-black">
+              Fill the correct circle completely with blue or black ink.
+            </span>
+          )}
+        </div>
+
+        <div
+          className="grid gap-x-1 gap-y-1"
+          style={{ gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))` }}
+          dir="ltr"
+        >
+          {Array.from({ length: totalMCQCount }).map((_, idx) => {
+            const qNum = idx + 1;
+            return (
+              <div
+                key={qNum}
+                className="inline-flex items-center justify-start gap-1 border border-black/30 rounded-[2px] px-1 py-0.5 bg-white"
+              >
+                <span className="font-bold text-[9.5px] text-black shrink-0 text-left leading-none">
+                  {qNum}.
+                </span>
+                <div className="inline-flex items-center gap-[2px] shrink-0">
+                  {['A', 'B', 'C', 'D'].map(letter => (
+                    <svg
+                      key={letter}
+                      width="12.5"
+                      height="12.5"
+                      viewBox="0 0 16 16"
+                      xmlns="http://www.w3.org/2000/svg"
+                      style={{ display: 'inline-block', verticalAlign: 'middle', flexShrink: 0 }}
+                    >
+                      <circle cx="8" cy="8" r="6.8" fill="#ffffff" stroke="#000000" strokeWidth="1.25" />
+                      <text
+                        x="8"
+                        y="8.4"
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fontSize="8.5"
+                        fontWeight="bold"
+                        fontFamily="Times New Roman, serif"
+                        fill="#000000"
+                      >
+                        {letter}
+                      </text>
+                    </svg>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  const renderBubbleSheet = (blockId: string) => {
+    const box = renderBubbleSheetBox(blockId);
+    if (!box) return null;
+    const bBreak = pageBreakMap[blockId];
 
     return (
       <React.Fragment key={blockId}>
@@ -1079,106 +1216,113 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
           className={bBreak ? 'page-break-before print:pt-2 w-full' : 'w-full'}
         >
           {bBreak && renderPageWatermark(`break-${blockId}`)}
-          {bBreak && (
+          {bBreak && pageBreakAfterMCQ && (
             <div className="repeated-page-header mb-1.5">
-              {renderPaperHeader()}
+              {renderPaperHeader(blockId.endsWith('end') && firstSubjectiveSectionId ? 'subjective' : 'objective')}
             </div>
           )}
-          <div
-            data-block-id={blockId}
-            dir="ltr"
-            style={{ fontFamily: englishFontStack, lineHeight: '1.25' }}
-            className="border-[1.5px] border-black rounded-sm px-1.5 py-1 my-1 bg-white text-black break-inside-avoid"
-          >
-            <div className="flex items-center justify-between border-b border-black pb-0.5 mb-1 gap-2">
-              <div className="flex items-center gap-2">
-                <span className="font-black uppercase tracking-wider text-[10px] text-black">
-                  BUBBLE SHEET (MCQs: 1–{totalMCQCount})
-                </span>
-                <span className="inline-flex items-center gap-1 text-[9px] font-bold text-black">
-                  <span>Correct:</span>
-                  <svg width="11" height="11" viewBox="0 0 12 12" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', verticalAlign: 'middle' }}>
-                    <circle cx="6" cy="6" r="5" fill="#000000" stroke="#000000" strokeWidth="1" />
-                  </svg>
-                </span>
-              </div>
-              {medium === 'Urdu' || medium === 'Both' ? (
-                <span
-                  dir="rtl"
-                  style={{ fontFamily: urduFontStack, lineHeight: '1.35' }}
-                  className="text-[11px] font-bold text-black text-right"
-                >
-                  درست جواب کے دائرے کو نیلے یا کالے پین سے مکمل پر کریں۔
-                </span>
-              ) : (
-                <span className="text-[9px] font-bold text-black">
-                  Fill the correct circle completely with blue or black ink.
-                </span>
-              )}
-            </div>
-
-            <div
-              className="grid gap-x-1 gap-y-1"
-              style={{ gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))` }}
-              dir="ltr"
-            >
-              {Array.from({ length: totalMCQCount }).map((_, idx) => {
-                const qNum = idx + 1;
-                return (
-                  <div
-                    key={qNum}
-                    className="inline-flex items-center justify-start gap-1 border border-black/30 rounded-[2px] px-1 py-0.5 bg-white"
-                  >
-                    <span className="font-bold text-[9.5px] text-black shrink-0 text-left leading-none">
-                      {qNum}.
-                    </span>
-                    <div className="inline-flex items-center gap-[2px] shrink-0">
-                      {['A', 'B', 'C', 'D'].map(letter => (
-                        <svg
-                          key={letter}
-                          width="12.5"
-                          height="12.5"
-                          viewBox="0 0 16 16"
-                          xmlns="http://www.w3.org/2000/svg"
-                          style={{ display: 'inline-block', verticalAlign: 'middle', flexShrink: 0 }}
-                        >
-                          <circle cx="8" cy="8" r="6.8" fill="#ffffff" stroke="#000000" strokeWidth="1.25" />
-                          <text
-                            x="8"
-                            y="8.4"
-                            textAnchor="middle"
-                            dominantBaseline="central"
-                            fontSize="8.5"
-                            fontWeight="bold"
-                            fontFamily="Times New Roman, serif"
-                            fill="#000000"
-                          >
-                            {letter}
-                          </text>
-                        </svg>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          {box}
         </div>
       </React.Fragment>
     );
   };
 
-  const renderAnswerKeyBubbleSheet = (idPrefix: string = '') => {
+  const renderAnswerKeyBox = (idPrefix: string = '') => {
     if (!showAnswerKey || orderedMCQQuestions.length === 0) return null;
 
     const akBlockId = `${idPrefix}mcq-answer-key-block`;
-    const akBreak = pageBreakMap[akBlockId];
     const colCount =
       totalMCQCount <= 6
         ? Math.max(totalMCQCount, 6)
         : totalMCQCount === 12
         ? 6
         : 7;
+
+    return (
+      <div
+        data-block-id={akBlockId}
+        dir="ltr"
+        style={{ fontFamily: englishFontStack, lineHeight: '1.25' }}
+        className="mt-1.5 border-[1.5px] border-black rounded-sm px-1.5 py-1 bg-white text-black break-inside-avoid z-10 relative"
+      >
+        <div className="flex items-center justify-between border-b border-black pb-0.5 mb-1 gap-2">
+          <span className="font-black uppercase tracking-wider text-[10px] text-black">
+            ANSWER KEY — BUBBLE SHEET (MCQs: 1–{totalMCQCount})
+          </span>
+          <span className="inline-flex items-center gap-1 text-[9px] font-bold text-black">
+            <span>Correct Option:</span>
+            <svg width="11" height="11" viewBox="0 0 12 12" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', verticalAlign: 'middle' }}>
+              <circle cx="6" cy="6" r="5" fill="#000000" stroke="#000000" strokeWidth="1" />
+            </svg>
+          </span>
+        </div>
+
+        <div
+          className="grid gap-x-1 gap-y-1"
+          style={{ gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))` }}
+          dir="ltr"
+        >
+          {orderedMCQQuestions.map((mcq, idx) => {
+            const qNum = idx + 1;
+            const correctLetter = getCorrectBubbleLetter(mcq);
+            return (
+              <div
+                key={`${idPrefix}key-${mcq.id}-${qNum}`}
+                className="inline-flex items-center justify-start gap-1 border border-black/30 rounded-[2px] px-1 py-0.5 bg-white"
+              >
+                <span className="font-bold text-[9.5px] text-black shrink-0 text-left leading-none">
+                  {qNum}.
+                </span>
+                <div className="inline-flex items-center gap-[2px] shrink-0">
+                  {(['A', 'B', 'C', 'D'] as const).map(letter => {
+                    const isFilled = correctLetter === letter;
+                    return (
+                      <svg
+                        key={letter}
+                        width="12.5"
+                        height="12.5"
+                        viewBox="0 0 16 16"
+                        xmlns="http://www.w3.org/2000/svg"
+                        style={{ display: 'inline-block', verticalAlign: 'middle', flexShrink: 0 }}
+                      >
+                        <circle
+                          cx="8"
+                          cy="8"
+                          r="6.8"
+                          fill={isFilled ? '#000000' : '#ffffff'}
+                          stroke="#000000"
+                          strokeWidth="1.25"
+                        />
+                        <text
+                          x="8"
+                          y="8.4"
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fontSize="8.5"
+                          fontWeight="bold"
+                          fontFamily="Times New Roman, serif"
+                          fill={isFilled ? '#ffffff' : '#000000'}
+                        >
+                          {letter}
+                        </text>
+                      </svg>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  const renderAnswerKeyBubbleSheet = (idPrefix: string = '') => {
+    const box = renderAnswerKeyBox(idPrefix);
+    if (!box) return null;
+
+    const akBlockId = `${idPrefix}mcq-answer-key-block`;
+    const akBreak = pageBreakMap[akBlockId];
 
     return (
       <React.Fragment key={akBlockId}>
@@ -1194,90 +1338,28 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
           className={akBreak ? 'page-break-before print:pt-2 w-full' : 'w-full'}
         >
           {akBreak && renderPageWatermark(`break-${akBlockId}`)}
-          {akBreak && (
+          {akBreak && pageBreakAfterMCQ && (
             <div className="repeated-page-header mb-1.5">
-              {renderPaperHeader()}
+              {renderPaperHeader('objective')}
             </div>
           )}
-          <div
-            data-block-id={akBlockId}
-            dir="ltr"
-            style={{ fontFamily: englishFontStack, lineHeight: '1.25' }}
-            className="mt-1.5 border-[1.5px] border-black rounded-sm px-1.5 py-1 bg-white text-black break-inside-avoid z-10 relative"
-          >
-            <div className="flex items-center justify-between border-b border-black pb-0.5 mb-1 gap-2">
-              <span className="font-black uppercase tracking-wider text-[10px] text-black">
-                ANSWER KEY — BUBBLE SHEET (MCQs: 1–{totalMCQCount})
-              </span>
-              <span className="inline-flex items-center gap-1 text-[9px] font-bold text-black">
-                <span>Correct Option:</span>
-                <svg width="11" height="11" viewBox="0 0 12 12" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', verticalAlign: 'middle' }}>
-                  <circle cx="6" cy="6" r="5" fill="#000000" stroke="#000000" strokeWidth="1" />
-                </svg>
-              </span>
-            </div>
-
-            <div
-              className="grid gap-x-1 gap-y-1"
-              style={{ gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))` }}
-              dir="ltr"
-            >
-              {orderedMCQQuestions.map((mcq, idx) => {
-                const qNum = idx + 1;
-                const correctLetter = getCorrectBubbleLetter(mcq);
-                return (
-                  <div
-                    key={`${idPrefix}key-${mcq.id}-${qNum}`}
-                    className="inline-flex items-center justify-start gap-1 border border-black/30 rounded-[2px] px-1 py-0.5 bg-white"
-                  >
-                    <span className="font-bold text-[9.5px] text-black shrink-0 text-left leading-none">
-                      {qNum}.
-                    </span>
-                    <div className="inline-flex items-center gap-[2px] shrink-0">
-                      {(['A', 'B', 'C', 'D'] as const).map(letter => {
-                        const isFilled = correctLetter === letter;
-                        return (
-                          <svg
-                            key={letter}
-                            width="12.5"
-                            height="12.5"
-                            viewBox="0 0 16 16"
-                            xmlns="http://www.w3.org/2000/svg"
-                            style={{ display: 'inline-block', verticalAlign: 'middle', flexShrink: 0 }}
-                          >
-                            <circle
-                              cx="8"
-                              cy="8"
-                              r="6.8"
-                              fill={isFilled ? '#000000' : '#ffffff'}
-                              stroke="#000000"
-                              strokeWidth="1.25"
-                            />
-                            <text
-                              x="8"
-                              y="8.4"
-                              textAnchor="middle"
-                              dominantBaseline="central"
-                              fontSize="8.5"
-                              fontWeight="bold"
-                              fontFamily="Times New Roman, serif"
-                              fill={isFilled ? '#ffffff' : '#000000'}
-                            >
-                              {letter}
-                            </text>
-                          </svg>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          {box}
         </div>
       </React.Fragment>
     );
   };
+
+  const renderFooterBox = (idPrefix: string = '') => (
+    <div data-block-id={`${idPrefix}paper-footer-block`} className="pt-1 border-t border-gray-200 mt-2 z-10 relative" dir="ltr">
+      <div className="flex justify-between text-[6px] text-gray-400 uppercase font-bold mb-0.5">
+        <span>Aplus ExamGen • v1.0.3</span>
+        <span>By: Nauman Ali</span>
+      </div>
+      <div className="text-center text-[8px] text-gray-500 font-medium">
+        Generated by <a href="https://aplusexamgen.netlify.app" target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline decoration-blue-600/30">https://aplusexamgen.netlify.app</a>
+      </div>
+    </div>
+  );
 
   const renderPaperCopy = (copyIndex: number) => {
     const idPrefix = copyIndex === 0 ? '' : `copy${copyIndex + 1}-`;
@@ -1299,7 +1381,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
           data-block-id={isSecondCopy ? 'copy2-root-start' : 'copy1-root-start'}
           data-main-paper-header={copyIndex === 0 ? 'true' : undefined}
         >
-          {renderPaperHeader()}
+          {renderPaperHeader(hasMCQWithQuestions ? 'objective' : 'subjective')}
         </div>
 
         {/* QUESTIONS ENGINE */}
@@ -1308,9 +1390,10 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
             <div className="flex items-center justify-center h-24 text-gray-400 border border-dashed border-gray-300 rounded m-1"><p className="font-bold text-sm">No questions selected.</p></div>
           ) : (
             sections.map((section, idx) => {
+              const isEnglishPaper = (subject || '').toLowerCase().includes('english');
               const sectionQuestions = questions.filter(q => 
                 q.targetSectionId === section.id || 
-                (!q.targetSectionId && (q.type === section.type || q.type?.toUpperCase() === section.type?.toUpperCase()))
+                (!q.targetSectionId && matchesQuestionType(q.type, section.type, isEnglishPaper))
               );
               if (sectionQuestions.length === 0) return null;
               
@@ -1336,7 +1419,10 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
 
               const gridCols = isIdioms ? 'grid-cols-4' : ((isSentences || isVoice) ? 'grid-cols-3' : ''); 
 
-              const skipNumbering = (section as any).hideMainNumbering || Boolean(section.title && section.title.match(/^[Q|سوال]/));
+              const skipNumbering =
+                (section as any).hideMainNumbering ||
+                Boolean(section.hideMainHeading || section.firstPartPrefix) ||
+                Boolean(section.title && section.title.match(/^[Q|سوال]/));
 
               // 🔹 DYNAMIC FONT SIZE RESOLUTION
               const customTitleSize = section.titleFontSize ? `${section.titleFontSize}px` : styles.sectionTitle;
@@ -1352,7 +1438,11 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                 node: React.ReactNode;
               }[] = [];
 
-              if (section.type === 'MCQ') {
+              const isObjectiveSection =
+                section.type.toUpperCase() === 'MCQ' ||
+                sectionQuestions.some(q => (q.options && q.options.length > 0) || (q.optionsUrdu && q.optionsUrdu.length > 0));
+
+              if (isObjectiveSection) {
                 if (section.subParts && section.subParts.length > 0) {
                   let secMcqIndex = 0;
                   section.subParts.forEach((part, pIdx) => {
@@ -1497,7 +1587,9 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                   const startIndex = qIdx * partsPerQuestion;
                   const isLastUnit = qIdx === totalUnits - 1;
 
-                  const counterLabel = isIdioms
+                  const counterLabel = section.firstPartPrefix
+                    ? (isFirstInSec ? section.firstPartPrefix : '')
+                    : isIdioms
                     ? `${toRoman(localQuestionCounter)}.`
                     : (isSentences || isVoice)
                     ? `(${toRoman(localQuestionCounter)})`
@@ -1546,8 +1638,13 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                                 const subLabel = (section as any).hideSubPartNumbering ? '' : part.label;
                                 const isLastSubPart = pIdx === section.subParts!.length - 1;
 
+                                const hasBlockInstruction = Boolean(
+                                  section.fixedHeading && part.label?.trim() && (part.isAlternative || (pIdx === 0 && section.firstPartPrefix))
+                                );
                                 let counter: any = subLabel;
-                                if (isLong) {
+                                if (section.firstPartPrefix) {
+                                  counter = pIdx === 0 && !hasBlockInstruction ? section.firstPartPrefix : '';
+                                } else if (isLong) {
                                   const titleStr = section.titleUrdu || section.title || '';
                                   const titleMatch = titleStr.match(/(?:Q\.?\s*|سوال نمبر\s*|سوال\s*)(\d+)/i);
                                   const qNum = titleMatch ? parseInt(titleMatch[1], 10) + localQuestionCounter - 1 : idx + localQuestionCounter;
@@ -1566,6 +1663,12 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                                     };
                                   }
                                 }
+                                const shouldHideSubCounter = Boolean(
+                                  hasBlockInstruction ||
+                                  part.isAlternative ||
+                                  (section as any).hideSubPartNumbering ||
+                                  (counter === '' || counter === null || counter === undefined)
+                                );
 
                                 return (
                                   <React.Fragment key={pIdx}>
@@ -1585,12 +1688,22 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                                       className={`flex gap-1.5 items-start ${part.isAlternative ? 'mt-0.5' : ''}`}
                                     >
                                       <div className="flex-grow min-w-0">
+                                        {hasBlockInstruction && (
+                                          <div
+                                            className="font-bold text-black mb-1"
+                                            dir="ltr"
+                                            style={{ fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}
+                                          >
+                                            {pIdx === 0 && section.firstPartPrefix ? `${section.firstPartPrefix} ` : ''}
+                                            {renderFormattedText(part.label)}
+                                          </div>
+                                        )}
                                         {renderQuestionText(
                                           qWithMeta,
-                                          part.isAlternative ? '' : counter,
+                                          (part.isAlternative || hasBlockInstruction) ? '' : counter,
                                           undefined,
                                           undefined,
-                                          part.isAlternative || (section as any).hideSubPartNumbering,
+                                          shouldHideSubCounter,
                                           isGridSection
                                         )}
                                       </div>
@@ -1608,7 +1721,14 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                         ) : (
                           <div style={{ fontSize: styles.questionText }} className="w-full flex justify-between items-start">
                             <div className="flex-grow min-w-0">
-                              {renderQuestionText(sectionQuestions[startIndex], counterLabel, undefined, undefined, false, isGridSection)}
+                              {renderQuestionText(
+                                sectionQuestions[startIndex],
+                                counterLabel,
+                                undefined,
+                                undefined,
+                                Boolean(section.firstPartPrefix && !isFirstInSec),
+                                isGridSection
+                              )}
                             </div>
                             {!section.hideSubPartMarks && (subject || '').toLowerCase().includes('english') && !isGridSection && (
                               <span className="text-[0.8em] font-bold ml-2 text-black shrink-0" style={{ lineHeight: dynamicLineHeight }}>
@@ -1634,13 +1754,13 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
               });
 
               const questionsWrapperClass =
-                section.type === 'MCQ'
+                isObjectiveSection
                   ? 'grid grid-cols-1 text-black'
                   : isGridSection
                   ? `grid ${gridCols} gap-x-4 gap-y-0.5`
                   : 'text-black';
-              const questionsWrapperStyle = section.type === 'MCQ' ? { gap: mcqGapValue } : undefined;
-              const questionsWrapperDir = section.type === 'MCQ' ? baseDir : gridDir;
+              const questionsWrapperStyle = isObjectiveSection ? { gap: mcqGapValue } : undefined;
+              const questionsWrapperDir = isObjectiveSection ? baseDir : gridDir;
 
               return (
                 <React.Fragment key={`${idPrefix}${section.id || idx}`}>
@@ -1659,9 +1779,9 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                     className={secHeaderBreak ? 'page-break-before print:pt-2' : ''}
                   >
                     {secHeaderBreak && renderPageWatermark(`break-${secHeaderBlockId}`)}
-                    {secHeaderBreak && (
+                    {secHeaderBreak && pageBreakAfterMCQ && (
                       <div className="repeated-page-header mb-1.5">
-                        {renderPaperHeader()}
+                        {renderPaperHeader(isObjectiveSection ? 'objective' : 'subjective')}
                       </div>
                     )}
                     <div
@@ -1691,7 +1811,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
 
                     {/* First page chunk of this section */}
                     <div className="border-[1.5px] border-black px-2 py-1 rounded-sm">
-                      {Boolean(section.title?.trim() || section.titleUrdu?.trim()) && (
+                      {!section.hideMainHeading && Boolean(section.title?.trim() || section.titleUrdu?.trim()) && (
                         <div
                           style={{ fontSize: customTitleSize, lineHeight: '1.45' }}
                           className="font-bold mb-1 border-b-[1.5px] border-black pt-0.5 pb-1 text-black"
@@ -1700,7 +1820,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                             <div className="flex flex-col w-full">
                               <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
                                 <div className="text-left" dir="ltr" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }}>
-                                  <h3 className="uppercase whitespace-pre-wrap m-0">{renderFormattedText(section.title?.trim())}</h3>
+                                  <h3 className={`${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`}>{renderFormattedText(section.title?.trim())}</h3>
                                 </div>
                                 <div className="text-center font-bold whitespace-nowrap px-2" dir="ltr" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }}>
                                   {getMarksCalc(section, false)}
@@ -1712,14 +1832,14 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                             </div>
                           ) : medium === 'Urdu' ? (
                             <div className="flex justify-between items-center font-urdu" style={{ fontFamily: urduFontStack, lineHeight: '1.5' }} dir="rtl">
-                              <h3 className="uppercase whitespace-pre-wrap m-0">{renderFormattedText((section.titleUrdu || section.title)?.trim())}</h3>
+                              <h3 className={`${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`}>{renderFormattedText((section.titleUrdu || section.title)?.trim())}</h3>
                               <div className="font-bold whitespace-nowrap" dir="ltr" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }}>
                                 {getMarksCalc(section, true)}
                               </div>
                             </div>
                           ) : (
                             <div className="flex justify-between items-center" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }} dir="ltr">
-                              <h3 className="uppercase whitespace-pre-wrap m-0">{renderFormattedText(section.title?.trim())}</h3>
+                              <h3 className={`${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`}>{renderFormattedText(section.title?.trim())}</h3>
                               <div className="font-bold whitespace-nowrap">
                                 {getMarksCalc(section, false)}
                               </div>
@@ -1731,6 +1851,17 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                       <div className={questionsWrapperClass} style={questionsWrapperStyle} dir={questionsWrapperDir}>
                         {(chunks[0] || []).map(it => it.node)}
                       </div>
+
+                      {chunks.length <= 1 && Boolean(section.alternativeFooterText) && (
+                        <div
+                          className="mt-1.5 pt-1 border-t border-dashed border-black/40 text-black flex gap-2 items-baseline"
+                          dir="ltr"
+                          style={{ fontSize: styles.questionText, fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}
+                        >
+                          <span className="font-bold shrink-0">(Alternative)</span>
+                          <span>{renderFormattedText(section.alternativeFooterText!)}</span>
+                        </div>
+                      )}
                     </div>
 
                     {/* Subsequent page chunks when a section spans across pages */}
@@ -1738,6 +1869,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                       const firstItem = chunk[0];
                       const qBreak = firstItem?.qBreak;
                       if (!firstItem || !qBreak) return null;
+                      const isFinalChunk = chunkIdx === chunks.length - 2;
                       return (
                         <React.Fragment key={`${secIdKey}-chunk-${chunkIdx + 1}`}>
                           <PageBoundaryBanner
@@ -1750,13 +1882,25 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                             className="page-break-before print:pt-2 mt-1 w-full"
                           >
                             {renderPageWatermark(`break-${firstItem.qBlockId}`)}
-                            <div className="repeated-page-header mb-1.5">
-                              {renderPaperHeader()}
-                            </div>
+                            {pageBreakAfterMCQ && (
+                              <div className="repeated-page-header mb-1.5">
+                                {renderPaperHeader(isObjectiveSection ? 'objective' : 'subjective')}
+                              </div>
+                            )}
                             <div className="border-[1.5px] border-black px-2 py-1 rounded-sm">
                               <div className={questionsWrapperClass} style={questionsWrapperStyle} dir={questionsWrapperDir}>
                                 {chunk.map(it => it.node)}
                               </div>
+                              {isFinalChunk && Boolean(section.alternativeFooterText) && (
+                                <div
+                                  className="mt-1.5 pt-1 border-t border-dashed border-black/40 text-black flex gap-2 items-baseline"
+                                  dir="ltr"
+                                  style={{ fontSize: styles.questionText, fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}
+                                >
+                                  <span className="font-bold shrink-0">(Alternative)</span>
+                                  <span>{renderFormattedText(section.alternativeFooterText!)}</span>
+                                </div>
+                              )}
                             </div>
                           </div>
                         </React.Fragment>
@@ -1775,75 +1919,763 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
         {/* MCQ-ONLY BUBBLE SHEET ANSWER KEY */}
         {renderAnswerKeyBubbleSheet(idPrefix)}
 
-        <div data-block-id={`${idPrefix}paper-footer-block`} className="pt-1 border-t border-gray-200 mt-2 z-10 relative" dir="ltr">
-          <div className="flex justify-between text-[6px] text-gray-400 uppercase font-bold mb-0.5">
-            <span>Aplus ExamGen • v1.0.3</span>
-            <span>By: Nauman Ali</span>
-          </div>
-          <div className="text-center text-[8px] text-gray-500 font-medium">
-            Generated by <a href="https://aplusexamgen.netlify.app" target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline decoration-blue-600/30">https://aplusexamgen.netlify.app</a>
-          </div>
-        </div>
+        {renderFooterBox(idPrefix)}
       </div>
     );
   };
 
-  const copy2BreakInfo = isTwoPerSheet ? pageBreakMap['copy2-root-start'] : undefined;
+  // Build discrete A4 pages (Page 1, Page 2, ...) for true 2-Pages-Per-Sheet side-by-side layout
+  const buildDiscreteLogicalPages = (): Array<{ pageNum: number; partType: 'objective' | 'subjective'; items: React.ReactNode[] }> => {
+    const initialPartType: 'objective' | 'subjective' = hasMCQWithQuestions ? 'objective' : 'subjective';
+    const pages: Array<{ pageNum: number; partType: 'objective' | 'subjective'; items: React.ReactNode[] }> = [
+      { pageNum: 1, partType: initialPartType, items: [] }
+    ];
+
+    const ensurePageForBreak = (
+      breakInfo?: { endedPage: number; nextPage: number; isManual?: boolean },
+      nextPartType?: 'objective' | 'subjective'
+    ) => {
+      if (breakInfo && pages.length < breakInfo.nextPage) {
+        const fallbackPart = pages[pages.length - 1]?.partType || initialPartType;
+        pages.push({ pageNum: pages.length + 1, partType: nextPartType || fallbackPart, items: [] });
+      }
+    };
+
+    const pushToCurrent = (node: React.ReactNode) => {
+      if (node !== null && node !== undefined && node !== false) {
+        pages[pages.length - 1].items.push(node);
+      }
+    };
+
+    if (!hasQuestions) {
+      pushToCurrent(
+        <div key="no-q" className="flex items-center justify-center h-24 text-gray-400 border border-dashed border-gray-300 rounded m-1">
+          <p className="font-bold text-sm">No questions selected.</p>
+        </div>
+      );
+    } else {
+      let runningMCQCounter = 0;
+
+      sections.forEach((section, idx) => {
+        const isEnglishPaper = (subject || '').toLowerCase().includes('english');
+        const sectionQuestions = questions.filter(q =>
+          q.targetSectionId === section.id ||
+          (!q.targetSectionId && matchesQuestionType(q.type, section.type, isEnglishPaper))
+        );
+        if (sectionQuestions.length === 0) return;
+
+        let localQuestionCounter = 0;
+        const actualHeading = section.heading === 'None'
+          ? ''
+          : (section.heading ? section.heading : `Section ${String.fromCharCode(65 + idx)}`);
+        const prevActualHeading = idx > 0
+          ? (sections[idx - 1].heading === 'None' ? '' : (sections[idx - 1].heading ? sections[idx - 1].heading : `Section ${String.fromCharCode(65 + idx - 1)}`))
+          : null;
+        const showHeading = Boolean(actualHeading) && actualHeading !== prevActualHeading;
+
+        const isIdioms = section.type === 'Idioms';
+        const isSentences = section.type === 'Sentences';
+        const isVoice = section.type === 'Voice';
+        const isGridSection = isIdioms || isSentences || isVoice;
+
+        const containsUrdu = sectionQuestions.some(q => isUrduText(q.text));
+        const gridDir = (medium === 'Urdu' || (medium === 'English' && containsUrdu)) ? 'rtl' : 'ltr';
+        const gridCols = isIdioms ? 'grid-cols-4' : ((isSentences || isVoice) ? 'grid-cols-3' : '');
+        const skipNumbering =
+          (section as any).hideMainNumbering ||
+          Boolean(section.hideMainHeading || section.firstPartPrefix) ||
+          Boolean(section.title && section.title.match(/^[Q|سوال]/));
+        const customTitleSize = section.titleFontSize ? `${section.titleFontSize}px` : styles.sectionTitle;
+
+        const isBreakSection = Boolean(pageBreakAfterMCQ && section.id === firstSubjectiveSectionId);
+        const secIdKey = `sec-${idx}`;
+        const secHeaderBlockId = `sec-header-${idx}`;
+        const secHeaderBreak = pageBreakMap[secHeaderBlockId] || (isBreakSection ? { endedPage: 1, nextPage: 2, isManual: true } : undefined);
+
+        const questionItems: {
+          qBlockId: string;
+          qBreak?: { endedPage: number; nextPage: number; isManual?: boolean };
+          node: React.ReactNode;
+        }[] = [];
+
+        const isObjectiveSection =
+          section.type.toUpperCase() === 'MCQ' ||
+          sectionQuestions.some(q => (q.options && q.options.length > 0) || (q.optionsUrdu && q.optionsUrdu.length > 0));
+
+        if (isObjectiveSection) {
+          if (section.subParts && section.subParts.length > 0) {
+            let secMcqIndex = 0;
+            section.subParts.forEach((part, pIdx) => {
+              const start = section.subParts!.slice(0, pIdx).reduce((acc, p) => acc + (p.questionCount || 0), 0);
+              const partQuestions = sectionQuestions.slice(start, start + (part.questionCount || 0));
+              if (partQuestions.length === 0) return;
+              const isPartUrdu = isUrduText(part.label);
+
+              partQuestions.forEach((q, pqIdx) => {
+                runningMCQCounter++;
+                const isFirstInSec = secMcqIndex === 0;
+                secMcqIndex++;
+                const qBlockId = `mcq-${idx}-${pIdx}-${q.id}-${runningMCQCounter}`;
+                const qBreak = isFirstInSec ? undefined : pageBreakMap[qBlockId];
+                const isLastInPart = pqIdx === partQuestions.length - 1;
+                const activeOptions = (q.options && q.options.length > 0) ? q.options : (q.optionsUrdu || []);
+                const hasLongOption = activeOptions.some((opt, oIdx) => {
+                  const engLen = cleanText(q.options?.[oIdx] || opt).length;
+                  const urdLen = cleanText(q.optionsUrdu?.[oIdx] || opt).length;
+                  const activeLen = medium === 'Urdu' ? (urdLen || engLen) : (engLen || urdLen);
+                  return activeLen > 24;
+                });
+                const singleMediumLayoutClass = hasLongOption
+                  ? 'flex flex-wrap items-baseline gap-x-12 gap-y-1'
+                  : 'grid grid-cols-4 gap-x-6 gap-y-1 w-full';
+
+                questionItems.push({
+                  qBlockId,
+                  qBreak,
+                  node: (
+                    <div
+                      key={qBlockId}
+                      style={{
+                        fontSize: styles.questionText,
+                        paddingBottom: isLastInPart ? '0px' : mcqPaddingBottom,
+                        marginBottom: isLastInPart ? '0px' : mcqMarginBottom
+                      }}
+                      className="break-inside-avoid"
+                    >
+                      {pqIdx === 0 && Boolean(part.label) && (
+                        <div
+                          style={{ fontSize: styles.questionText }}
+                          className={`font-bold italic mb-1 mt-0.5 opacity-90 border-l-4 border-black pl-2 text-black ${
+                            isPartUrdu ? 'font-urdu text-right border-l-0 border-r-4 pr-2' : ''
+                          }`}
+                          dir={isPartUrdu ? 'rtl' : 'ltr'}
+                        >
+                          {renderFormattedText(part.label)}
+                        </div>
+                      )}
+                      <div className="font-semibold w-full text-black">{renderQuestionText(q, runningMCQCounter)}</div>
+                      <div
+                        className={`${medium === 'Both' ? `grid ${styles.optionGrid}` : singleMediumLayoutClass} ${
+                          baseDir === 'rtl' ? 'pr-4' : 'pl-4'
+                        } mt-0.5`}
+                        dir={baseDir}
+                      >
+                        {activeOptions.map((_, oIdx) => (
+                          <div key={oIdx} style={{ fontSize: styles.optionText }} className="inline-flex items-baseline gap-1.5">
+                            <span className="font-bold text-black shrink-0 inline-block" dir="ltr" style={{ fontFamily: englishFontStack, unicodeBidi: 'isolate' }}>
+                              ({String.fromCharCode(65 + oIdx)})
+                            </span>
+                            <div className="inline-block">{renderOptionContent(q, oIdx)}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )
+                });
+              });
+            });
+          } else {
+            sectionQuestions.forEach((q, qIdx) => {
+              runningMCQCounter++;
+              const isFirstInSec = qIdx === 0;
+              const qBlockId = `mcq-${idx}-${q.id}-${runningMCQCounter}`;
+              const qBreak = isFirstInSec ? undefined : pageBreakMap[qBlockId];
+              const isLastMCQ = qIdx === sectionQuestions.length - 1;
+              const activeOptions = (q.options && q.options.length > 0) ? q.options : (q.optionsUrdu || []);
+              const hasLongOption = activeOptions.some((opt, oIdx) => {
+                const engLen = cleanText(q.options?.[oIdx] || opt).length;
+                const urdLen = cleanText(q.optionsUrdu?.[oIdx] || opt).length;
+                const activeLen = medium === 'Urdu' ? (urdLen || engLen) : (engLen || urdLen);
+                return activeLen > 24;
+              });
+              const singleMediumLayoutClass = hasLongOption
+                ? 'flex flex-wrap items-baseline gap-x-12 gap-y-1'
+                : 'grid grid-cols-4 gap-x-6 gap-y-1 w-full';
+
+              questionItems.push({
+                qBlockId,
+                qBreak,
+                node: (
+                  <div
+                    key={qBlockId}
+                    style={{
+                      fontSize: styles.questionText,
+                      paddingBottom: isLastMCQ ? '0px' : mcqPaddingBottom,
+                      marginBottom: isLastMCQ ? '0px' : mcqMarginBottom
+                    }}
+                    className="break-inside-avoid"
+                  >
+                    <div className="font-semibold w-full text-black">{renderQuestionText(q, runningMCQCounter)}</div>
+                    <div
+                      className={`${medium === 'Both' ? `grid ${styles.optionGrid}` : singleMediumLayoutClass} ${
+                        baseDir === 'rtl' ? 'pr-4' : 'pl-4'
+                      } mt-0.5`}
+                      dir={baseDir}
+                    >
+                      {activeOptions.map((_, oIdx) => (
+                        <div key={oIdx} style={{ fontSize: styles.optionText }} className="inline-flex items-baseline gap-1.5">
+                          <span className="font-bold text-black shrink-0 inline-block" dir="ltr" style={{ fontFamily: englishFontStack, unicodeBidi: 'isolate' }}>
+                            ({String.fromCharCode(65 + oIdx)})
+                          </span>
+                          <div className="inline-block">{renderOptionContent(q, oIdx)}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )
+              });
+            });
+          }
+        } else {
+          const isSubPartMode = section.subParts && section.subParts.length > 0;
+          const partsPerUnit = isSubPartMode ? section.subParts!.length : 1;
+          const totalUnits = Math.ceil(sectionQuestions.length / partsPerUnit);
+          const isShortOrLong = ['SHORT', 'LONG'].includes(section.type.toUpperCase());
+
+          Array.from({ length: totalUnits }).forEach((_, unitIdx) => {
+            localQuestionCounter++;
+            const startIndex = unitIdx * partsPerUnit;
+            const unitQuestions = sectionQuestions.slice(startIndex, startIndex + partsPerUnit);
+            const isLastUnit = unitIdx === totalUnits - 1;
+            const isFirstInSec = unitIdx === 0;
+            const qBlockId = `q-${idx}-${unitIdx}`;
+            const qBreak = isFirstInSec ? undefined : pageBreakMap[qBlockId];
+
+            const counterLabel = section.firstPartPrefix
+              ? (isFirstInSec ? section.firstPartPrefix : '')
+              : isIdioms
+              ? `${toRoman(localQuestionCounter)}.`
+              : (isSentences || isVoice)
+              ? `(${toRoman(localQuestionCounter)})`
+              : localQuestionCounter;
+
+            questionItems.push({
+              qBlockId,
+              qBreak,
+              node: (
+                <div
+                  key={qBlockId}
+                  style={{
+                    paddingBottom: isLastUnit ? '0px' : questionPaddingBottom,
+                    marginBottom: isLastUnit ? '0px' : questionMarginBottom
+                  }}
+                  className={`flex flex-col break-inside-avoid ${isGridSection ? 'items-center text-center' : ''}`}
+                >
+                  {isSubPartMode ? (
+                    <div className="flex gap-1.5 items-start">
+                      {!skipNumbering && (
+                        <span
+                          className="font-bold shrink-0 text-black"
+                          dir="ltr"
+                          style={{ fontSize: styles.questionText, fontFamily: englishFontStack, lineHeight: dynamicLineHeight, unicodeBidi: 'isolate' }}
+                        >
+                          Q{localQuestionCounter}.
+                        </span>
+                      )}
+                      <div className="flex-grow min-w-0">
+                        {section.subParts!.map((part, pIdx) => {
+                          const q = unitQuestions[pIdx];
+                          if (!q) return null;
+                          const isLastSubPart = pIdx === section.subParts!.length - 1;
+                          const isParaphrase = part.type === 'Paraphrase';
+                          const hasBlockInstruction = Boolean(
+                            section.fixedHeading && part.label?.trim() && (part.isAlternative || (pIdx === 0 && section.firstPartPrefix))
+                          );
+                          const counter = section.firstPartPrefix
+                            ? (pIdx === 0 && !hasBlockInstruction ? section.firstPartPrefix : '')
+                            : section.fixedHeading
+                            ? (part.label || '')
+                            : (section.subParts!.length > 1 ? String.fromCharCode(97 + pIdx) : '');
+                          const shouldHideSubCounter = Boolean(
+                            hasBlockInstruction ||
+                            part.isAlternative ||
+                            (section as any).hideSubPartNumbering ||
+                            (counter === '' || counter === null || counter === undefined)
+                          );
+                          const qWithMeta = { ...q, type: part.type || q.type, isParaphrase } as any;
+                          return (
+                            <React.Fragment key={part.id}>
+                              {part.isAlternative && (
+                                <div className="flex items-center justify-center my-0.5 opacity-90" dir="ltr">
+                                  <span className="text-[0.8em] font-bold tracking-widest uppercase px-2 py-0 text-black">
+                                    (OR) {medium === 'Both' ? '/ یا' : ''}
+                                  </span>
+                                </div>
+                              )}
+                              <div
+                                style={{
+                                  fontSize: styles.questionText,
+                                  marginBottom: isLastSubPart ? '0px' : subPartMarginBottom
+                                }}
+                                className={`flex gap-1.5 items-start ${part.isAlternative ? 'mt-0.5' : ''}`}
+                              >
+                                <div className="flex-grow min-w-0">
+                                  {hasBlockInstruction && (
+                                    <div
+                                      className="font-bold text-black mb-1"
+                                      dir="ltr"
+                                      style={{ fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}
+                                    >
+                                      {pIdx === 0 && section.firstPartPrefix ? `${section.firstPartPrefix} ` : ''}
+                                      {renderFormattedText(part.label)}
+                                    </div>
+                                  )}
+                                  {renderQuestionText(
+                                    qWithMeta,
+                                    (part.isAlternative || hasBlockInstruction) ? '' : counter,
+                                    undefined,
+                                    undefined,
+                                    shouldHideSubCounter,
+                                    isGridSection
+                                  )}
+                                </div>
+                                {!section.hideSubPartMarks && (
+                                  <span className="text-[0.8em] font-bold whitespace-nowrap ml-2 text-black shrink-0" style={{ lineHeight: dynamicLineHeight }}>
+                                    ({part.marks})
+                                  </span>
+                                )}
+                              </div>
+                            </React.Fragment>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: styles.questionText }} className="w-full flex justify-between items-start">
+                      <div className="flex-grow min-w-0">
+                        {renderQuestionText(
+                          sectionQuestions[startIndex],
+                          counterLabel,
+                          undefined,
+                          undefined,
+                          Boolean((section.firstPartPrefix && !isFirstInSec) || counterLabel === ''),
+                          isGridSection
+                        )}
+                      </div>
+                      {!section.hideSubPartMarks && (subject || '').toLowerCase().includes('english') && !isGridSection && (
+                        <span className="text-[0.8em] font-bold ml-2 text-black shrink-0" style={{ lineHeight: dynamicLineHeight }}>
+                          ({section.marksPerQuestion})
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            });
+          });
+        }
+
+        const chunks: typeof questionItems[] = [];
+        questionItems.forEach((item, itemIdx) => {
+          if (itemIdx === 0 || !item.qBreak) {
+            if (chunks.length === 0) chunks.push([]);
+            chunks[chunks.length - 1].push(item);
+          } else {
+            chunks.push([item]);
+          }
+        });
+
+        const questionsWrapperClass =
+          isObjectiveSection
+            ? 'grid grid-cols-1 text-black'
+            : isGridSection
+            ? `grid ${gridCols} gap-x-4 gap-y-0.5`
+            : 'text-black';
+        const questionsWrapperStyle = isObjectiveSection ? { gap: mcqGapValue } : undefined;
+        const questionsWrapperDir = isObjectiveSection ? baseDir : gridDir;
+
+        const secPartType: 'objective' | 'subjective' = isObjectiveSection ? 'objective' : 'subjective';
+        ensurePageForBreak(secHeaderBreak, secPartType);
+
+        if (bubbleSheetPosition === 'above_mcq' && section.id === firstMCQSectionId) {
+          ensurePageForBreak(pageBreakMap['mcq-bubble-sheet-above'], 'objective');
+          const aboveBubble = renderBubbleSheetBox('mcq-bubble-sheet-above');
+          if (aboveBubble) pushToCurrent(<div key="two-up-bubble-above">{aboveBubble}</div>);
+        }
+
+        pushToCurrent(
+          <div
+            key={`${secIdKey}-first`}
+            style={{ marginBottom: idx < sections.length - 1 && chunks.length === 1 ? sectionMarginBottom : '0px' }}
+          >
+            {showHeading && (
+              <div
+                className={`text-center mt-0.5 mb-0.5 font-bold tracking-widest py-0.5 text-black ${
+                  isUrduText(actualHeading) ? 'font-urdu' : ''
+                }`}
+                style={{
+                  fontSize: styles.sectionTitle,
+                  lineHeight: '1.3',
+                  fontFamily: isUrduText(actualHeading) ? urduFontStack : englishFontStack
+                }}
+                dir={isUrduText(actualHeading) ? 'rtl' : 'ltr'}
+              >
+                ( {renderFormattedText(actualHeading)}{' '}
+                {medium === 'Both' && translateHeadingToUrdu(actualHeading) ? `/ ${translateHeadingToUrdu(actualHeading)}` : ''} )
+              </div>
+            )}
+            <div className="border-[1.5px] border-black px-2 py-1 rounded-sm">
+              {!section.hideMainHeading && Boolean(section.title?.trim() || section.titleUrdu?.trim()) && (
+                <div
+                  style={{ fontSize: customTitleSize, lineHeight: '1.45' }}
+                  className="font-bold mb-1 border-b-[1.5px] border-black pt-0.5 pb-1 text-black"
+                >
+                  {medium === 'Both' && section.titleUrdu ? (
+                    <div className="flex flex-col w-full">
+                      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+                        <div className="text-left" dir="ltr" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }}>
+                          <h3 className={`${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`}>{renderFormattedText(section.title?.trim())}</h3>
+                        </div>
+                        <div className="text-center font-bold whitespace-nowrap px-2" dir="ltr" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }}>
+                          {getMarksCalc(section, false)}
+                        </div>
+                        <div className="text-right font-urdu whitespace-pre-wrap" style={{ fontFamily: urduFontStack, lineHeight: '1.5' }} dir="rtl">
+                          {renderFormattedText(section.titleUrdu?.trim())}
+                        </div>
+                      </div>
+                    </div>
+                  ) : medium === 'Urdu' ? (
+                    <div className="flex justify-between items-center font-urdu" style={{ fontFamily: urduFontStack, lineHeight: '1.5' }} dir="rtl">
+                      <h3 className={`${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`}>{renderFormattedText((section.titleUrdu || section.title)?.trim())}</h3>
+                      <div className="font-bold whitespace-nowrap" dir="ltr" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }}>
+                        {getMarksCalc(section, true)}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex justify-between items-center" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }} dir="ltr">
+                      <h3 className={`${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`}>{renderFormattedText(section.title?.trim())}</h3>
+                      <div className="font-bold whitespace-nowrap">
+                        {getMarksCalc(section, false)}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className={questionsWrapperClass} style={questionsWrapperStyle} dir={questionsWrapperDir}>
+                {(chunks[0] || []).map(it => it.node)}
+              </div>
+              {chunks.length <= 1 && Boolean(section.alternativeFooterText) && (
+                <div
+                  className="mt-1.5 pt-1 border-t border-dashed border-black/40 text-black flex gap-2 items-baseline"
+                  dir="ltr"
+                  style={{ fontSize: styles.questionText, fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}
+                >
+                  <span className="font-bold shrink-0">(Alternative)</span>
+                  <span>{renderFormattedText(section.alternativeFooterText!)}</span>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+
+        chunks.slice(1).forEach((chunk, chunkIdx) => {
+          const firstItem = chunk[0];
+          if (!firstItem) return;
+          const isFinalChunk = chunkIdx === chunks.length - 2;
+          ensurePageForBreak(firstItem.qBreak || { endedPage: pages.length, nextPage: pages.length + 1 }, secPartType);
+          pushToCurrent(
+            <div
+              key={`${secIdKey}-chunk-${chunkIdx + 1}`}
+              style={{ marginBottom: idx < sections.length - 1 && isFinalChunk ? sectionMarginBottom : '0px' }}
+              className="border-[1.5px] border-black px-2 py-1 rounded-sm"
+            >
+              <div className={questionsWrapperClass} style={questionsWrapperStyle} dir={questionsWrapperDir}>
+                {chunk.map(it => it.node)}
+              </div>
+              {isFinalChunk && Boolean(section.alternativeFooterText) && (
+                <div
+                  className="mt-1.5 pt-1 border-t border-dashed border-black/40 text-black flex gap-2 items-baseline"
+                  dir="ltr"
+                  style={{ fontSize: styles.questionText, fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}
+                >
+                  <span className="font-bold shrink-0">(Alternative)</span>
+                  <span>{renderFormattedText(section.alternativeFooterText!)}</span>
+                </div>
+              )}
+            </div>
+          );
+        });
+
+        if (bubbleSheetPosition === 'below_mcq' && section.id === lastMCQSectionId) {
+          ensurePageForBreak(pageBreakMap['mcq-bubble-sheet-below'], 'objective');
+          const belowBubble = renderBubbleSheetBox('mcq-bubble-sheet-below');
+          if (belowBubble) pushToCurrent(<div key="two-up-bubble-below">{belowBubble}</div>);
+        }
+      });
+
+      if (bubbleSheetPosition === 'paper_end') {
+        ensurePageForBreak(pageBreakMap['mcq-bubble-sheet-end'], firstSubjectiveSectionId ? 'subjective' : 'objective');
+        const endBubble = renderBubbleSheetBox('mcq-bubble-sheet-end');
+        if (endBubble) pushToCurrent(<div key="two-up-bubble-end">{endBubble}</div>);
+      }
+    }
+
+    const answerKeyBox = renderAnswerKeyBox('');
+    if (answerKeyBox) {
+      ensurePageForBreak(pageBreakMap['mcq-answer-key-block'], 'objective');
+      pushToCurrent(<div key="two-up-answer-key">{answerKeyBox}</div>);
+    }
+
+    ensurePageForBreak(pageBreakMap['paper-footer-block']);
+    pushToCurrent(<div key="two-up-footer">{renderFooterBox('')}</div>);
+
+    return pages;
+  };
+
+  const renderStaticPageWatermark = () => {
+    if (!displayWatermarkUrl || effectiveWatermarkPercent <= 0) return null;
+    return (
+      <div
+        className="pointer-events-none select-none z-0 flex items-center justify-center"
+        style={{
+          position: 'absolute',
+          top: '50%',
+          left: '50%',
+          transform: 'translate(-50%, -50%)',
+          width: '240px',
+          height: '240px',
+          opacity: effectiveWatermarkPercent / 100
+        }}
+        aria-hidden="true"
+      >
+        <img
+          src={displayWatermarkUrl}
+          alt=""
+          className="w-full h-full object-contain grayscale"
+          style={{ filter: 'grayscale(100%)' }}
+        />
+      </div>
+    );
+  };
+
+  const logicalPagesForTwoUp = isTwoPerSheet ? buildDiscreteLogicalPages() : [];
+  const twoUpSheets: Array<[
+    { pageNum: number; partType: 'objective' | 'subjective'; items: React.ReactNode[] },
+    { pageNum: number; partType: 'objective' | 'subjective'; items: React.ReactNode[] } | null
+  ]> = [];
+  if (isTwoPerSheet) {
+    for (let i = 0; i < logicalPagesForTwoUp.length; i += 2) {
+      twoUpSheets.push([logicalPagesForTwoUp[i], logicalPagesForTwoUp[i + 1] || null]);
+    }
+  }
 
   return (
     <div className="print-container">
       <style>{`
         .pdf-exporting .print\\:hidden,
-        .pdf-exporting .page-boundary-marker {
+        .pdf-exporting .page-boundary-marker,
+        .pdf-exporting .two-up-measure-source {
           display: none !important;
         }
+        ${isTwoPerSheet ? `
+        @media print {
+          @page {
+            size: A4 landscape;
+            margin: 4mm;
+          }
+          body .a4-preview-scaler {
+            max-width: 297mm !important;
+            width: 289mm !important;
+          }
+          .two-up-measure-source {
+            display: none !important;
+          }
+          .two-up-sheet {
+            width: 289mm !important;
+            height: 201mm !important;
+            display: grid !important;
+            grid-template-columns: 1fr 1fr !important;
+            gap: 0 !important;
+            page-break-after: always !important;
+            break-after: page !important;
+            overflow: hidden !important;
+            border: none !important;
+            box-shadow: none !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            background: #ffffff !important;
+          }
+          .two-up-sheet:last-of-type {
+            page-break-after: auto !important;
+            break-after: auto !important;
+          }
+          .two-up-slot {
+            width: 144.5mm !important;
+            height: 201mm !important;
+            overflow: hidden !important;
+            position: relative !important;
+          }
+          .two-up-page-scaler {
+            width: 794px !important;
+            height: 1105px !important;
+            transform: scale(0.687) !important;
+            transform-origin: top left !important;
+            position: relative !important;
+          }
+        }
+        ` : ''}
       `}</style>
-      <div 
+
+      {/* Hidden scale-invariant A4 measurement pass for 2-Pages-Per-Sheet pagination */}
+      {isTwoPerSheet && (
+        <div
+          className="two-up-measure-source print:hidden"
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: '794px',
+            height: 0,
+            overflow: 'hidden',
+            visibility: 'hidden',
+            pointerEvents: 'none',
+            zIndex: -1
+          }}
+        >
+          <div
+            ref={measureRef}
+            className="p-3 tex2jax_ignore relative overflow-visible"
+            style={{
+              width: '794px',
+              backgroundColor: '#ffffff',
+              color: '#000000',
+              fontFamily: fontFamily,
+              lineHeight: dynamicLineHeight,
+              boxSizing: 'border-box',
+              paddingBottom: '3mm'
+            }}
+            dir="ltr"
+          >
+            {renderPaperCopy(0)}
+          </div>
+        </div>
+      )}
+
+      <div
         id="printable-section"
         ref={containerRef}
-        className="p-3 tex2jax_ignore relative overflow-visible" 
-        style={{ 
-          backgroundColor: '#ffffff', 
-          color: '#000000',           
-          fontFamily: fontFamily, 
-          lineHeight: dynamicLineHeight, 
-          boxSizing: 'border-box', 
-          paddingBottom: '3mm', 
-          width: '100%', 
-          margin: '0 auto' 
+        data-pages-per-sheet={isTwoPerSheet ? '2' : '1'}
+        className={`${isTwoPerSheet ? 'p-0' : 'p-3'} tex2jax_ignore relative overflow-visible`}
+        style={{
+          backgroundColor: isTwoPerSheet ? 'transparent' : '#ffffff',
+          color: '#000000',
+          fontFamily: fontFamily,
+          lineHeight: dynamicLineHeight,
+          boxSizing: 'border-box',
+          paddingBottom: isTwoPerSheet ? '0px' : '3mm',
+          width: '100%',
+          margin: '0 auto'
         }}
         dir="ltr"
       >
-        {renderPaperCopy(0)}
+        {isTwoPerSheet ? (
+          <div className="space-y-4 print:space-y-0">
+            {twoUpSheets.map(([leftPage, rightPage], sheetIdx) => (
+              <React.Fragment key={`sheet-${sheetIdx}`}>
+                <div
+                  className="two-up-sheet bg-white grid grid-cols-2 relative overflow-hidden border border-gray-300 shadow-lg print:border-none print:shadow-none"
+                  style={{ width: '1123px', height: '794px', boxSizing: 'border-box' }}
+                >
+                  {/* LEFT PAGE SLOT */}
+                  <div
+                    className="two-up-slot relative overflow-hidden border-r border-dashed border-gray-300 print:border-gray-300/60"
+                    style={{ width: '561.5px', height: '794px', boxSizing: 'border-box' }}
+                  >
+                    <div
+                      data-logical-page-canvas="true"
+                      data-logical-page-num={leftPage.pageNum}
+                      className="two-up-page-scaler bg-white p-3 relative"
+                      style={{
+                        width: '794px',
+                        minHeight: '1123px',
+                        boxSizing: 'border-box',
+                        transform: 'scale(0.7065)',
+                        transformOrigin: 'top left',
+                        fontFamily: fontFamily,
+                        lineHeight: dynamicLineHeight,
+                        color: '#000000'
+                      }}
+                      dir="ltr"
+                    >
+                      {renderStaticPageWatermark()}
+                      <div className="relative z-10">
+                        {(leftPage.pageNum === 1 || pageBreakAfterMCQ) && renderPaperHeader(leftPage.partType)}
+                        <div className="mt-0.5" dir={baseDir}>
+                          {leftPage.items}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
 
-        {isTwoPerSheet && (
+                  {/* RIGHT PAGE SLOT */}
+                  <div
+                    className="two-up-slot relative overflow-hidden"
+                    style={{ width: '561.5px', height: '794px', boxSizing: 'border-box' }}
+                  >
+                    {rightPage ? (
+                      <div
+                        data-logical-page-canvas="true"
+                        data-logical-page-num={rightPage.pageNum}
+                        className="two-up-page-scaler bg-white p-3 relative"
+                        style={{
+                          width: '794px',
+                          minHeight: '1123px',
+                          boxSizing: 'border-box',
+                          transform: 'scale(0.7065)',
+                          transformOrigin: 'top left',
+                          fontFamily: fontFamily,
+                          lineHeight: dynamicLineHeight,
+                          color: '#000000'
+                        }}
+                        dir="ltr"
+                      >
+                        {renderStaticPageWatermark()}
+                        <div className="relative z-10">
+                          {pageBreakAfterMCQ && renderPaperHeader(rightPage.partType)}
+                          <div className="mt-0.5" dir={baseDir}>
+                            {rightPage.items}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="w-full h-full flex flex-col items-center justify-center text-gray-300 select-none print:hidden">
+                        <span className="text-xs font-black uppercase tracking-widest border border-dashed border-gray-300 rounded-lg px-4 py-2 text-gray-400">
+                          Page {leftPage.pageNum + 1} (Blank)
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Screen-only Sheet Summary Banner */}
+                <div className="page-boundary-marker select-none print:hidden w-full flex items-center gap-2 py-1" dir="ltr">
+                  <div className="flex-grow border-t-2 border-dashed border-amber-500/70" />
+                  <span className="px-3 py-0.5 bg-amber-50 border border-amber-400 text-amber-800 rounded text-[10px] font-black uppercase tracking-wider whitespace-nowrap">
+                    Sheet {sheetIdx + 1} of {twoUpSheets.length} •{' '}
+                    {rightPage
+                      ? `Page ${leftPage.pageNum} & Page ${rightPage.pageNum} (Side by Side)`
+                      : `Page ${leftPage.pageNum} (Left Half)`}
+                  </span>
+                  <div className="flex-grow border-t-2 border-dashed border-amber-500/70" />
+                </div>
+              </React.Fragment>
+            ))}
+          </div>
+        ) : (
           <>
-            {copy2BreakInfo ? (
-              <PageBoundaryBanner
-                endedPage={copy2BreakInfo.endedPage}
-                nextPage={copy2BreakInfo.nextPage}
-                isManual={copy2BreakInfo.isManual}
-              />
-            ) : (
-              <div data-cut-line="true" className="my-2.5 py-0.5 flex items-center gap-2 text-black select-none z-10 relative" dir="ltr">
-                <span className="text-[11px] leading-none font-bold">✂</span>
-                <div className="flex-grow border-t-[1.5px] border-dashed border-black" />
-                <span className="text-[8px] font-black uppercase tracking-widest">Cut Here (2nd Test Copy)</span>
-                <div className="flex-grow border-t-[1.5px] border-dashed border-black" />
-              </div>
-            )}
-            {renderPaperCopy(1)}
+            {renderPaperCopy(0)}
+
+            {/* END OF LAST PAGE INDICATOR (Screen Only) */}
+            <div className="page-boundary-marker mt-2 select-none print:hidden w-full flex items-center gap-2" dir="ltr">
+              <div className="flex-grow border-t-2 border-dashed border-red-500/70" />
+              <span className="px-3 py-0.5 bg-red-50 border border-red-400 text-red-700 rounded text-[10px] font-black uppercase tracking-wider whitespace-nowrap">
+                {formatPageEndLabel(pageSummary.totalPages)}
+              </span>
+              <div className="flex-grow border-t-2 border-dashed border-red-500/70" />
+            </div>
           </>
         )}
-
-        {/* END OF LAST PAGE INDICATOR (Screen Only) */}
-        <div className="page-boundary-marker mt-2 select-none print:hidden w-full flex items-center gap-2" dir="ltr">
-          <div className="flex-grow border-t-2 border-dashed border-red-500/70" />
-          <span className="px-3 py-0.5 bg-red-50 border border-red-400 text-red-700 rounded text-[10px] font-black uppercase tracking-wider whitespace-nowrap">
-            {formatPageEndLabel(pageSummary.totalPages)}
-          </span>
-          <div className="flex-grow border-t-2 border-dashed border-red-500/70" />
-        </div>
       </div>
     </div>
   );

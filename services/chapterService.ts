@@ -173,7 +173,7 @@ export const getChapters = async (subject: string, classLevel: string, filterHid
               id: c.id,
               name: c.name,
               subtopics: [],
-              availableQuestionTypes: c.availableQuestionTypes || ['MCQ', 'SHORT', 'LONG']
+              availableQuestionTypes: Array.isArray(c.availableQuestionTypes) ? c.availableQuestionTypes : []
             });
           }
         });
@@ -200,7 +200,7 @@ export const getChapters = async (subject: string, classLevel: string, filterHid
                 id: c.id,
                 name: c.name,
                 subtopics: [],
-                availableQuestionTypes: c.availableQuestionTypes || ['MCQ', 'SHORT', 'LONG']
+                availableQuestionTypes: Array.isArray(c.availableQuestionTypes) ? c.availableQuestionTypes : []
               });
             }
           }
@@ -224,7 +224,7 @@ export const getChapters = async (subject: string, classLevel: string, filterHid
           id: docSnap.id,
           name: data.name,
           subtopics: [], 
-          availableQuestionTypes: data.availableQuestionTypes || ['MCQ', 'SHORT', 'LONG']
+          availableQuestionTypes: Array.isArray(data.availableQuestionTypes) ? data.availableQuestionTypes : []
         } as Chapter;
       });
     };
@@ -368,7 +368,7 @@ export const addChapter = async (subject: string, classLevel: string, name: stri
     subject: cleanSubj,
     classLevel: cleanClass,
     name: cleanName,
-    availableQuestionTypes: ['MCQ', 'SHORT', 'LONG', 'NUMERICAL', 'ESSAY', 'TRANSLATION'] as QuestionType[],
+    availableQuestionTypes: [] as QuestionType[],
     createdAt: Date.now()
   };
 
@@ -638,8 +638,9 @@ export const updateChapterAvailableQuestionTypes = async (
       let modified = false;
       const updated = list.map(c => {
         if (c.id === chapterId) {
-          const merged = mergeUnique(c.availableQuestionTypes || ['MCQ', 'SHORT', 'LONG'], cleanIncoming);
-          if (merged.length !== (c.availableQuestionTypes || []).length) {
+          const baseExisting = Array.isArray(c.availableQuestionTypes) ? c.availableQuestionTypes : [];
+          const merged = mergeUnique(baseExisting, cleanIncoming);
+          if (merged.length !== baseExisting.length) {
             modified = true;
             return { ...c, availableQuestionTypes: merged };
           }
@@ -660,7 +661,7 @@ export const updateChapterAvailableQuestionTypes = async (
       const data = snap.data();
       const existing: string[] = Array.isArray(data.availableQuestionTypes)
         ? data.availableQuestionTypes
-        : ['MCQ', 'SHORT', 'LONG'];
+        : [];
       const merged = mergeUnique(existing, cleanIncoming);
       if (merged.length > existing.length) {
         await withTimeout(updateDoc(docRef, { availableQuestionTypes: merged }), 5000);
@@ -680,7 +681,7 @@ export const updateChapterAvailableQuestionTypes = async (
           if (c && c.id === chapterId) {
             const existing: string[] = Array.isArray(c.availableQuestionTypes)
               ? c.availableQuestionTypes
-              : ['MCQ', 'SHORT', 'LONG'];
+              : [];
             const merged = mergeUnique(existing, cleanIncoming);
             if (merged.length > existing.length) {
               modified = true;

@@ -72,6 +72,16 @@ const App: React.FC = () => {
   const deepFetchAttempted = React.useRef<Set<string>>(new Set());
 
   useEffect(() => {
+    try {
+      if (localStorage.getItem('aplus_admin_access_revocation_done_v2') !== 'true') {
+        localStorage.removeItem(LOCAL_STORAGE_SESSION_KEY);
+        localStorage.setItem('aplus_admin_access_revocation_done_v2', 'true');
+        logoutUser().catch(() => {});
+      }
+    } catch (_) {}
+  }, []);
+
+  useEffect(() => {
     // Firebase Auth Listener
     const unsubscribe = subscribeToAuth(async (user) => {
       if (user) {
