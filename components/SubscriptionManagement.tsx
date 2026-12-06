@@ -10,11 +10,13 @@ import {
   updateUserSubscription,
   resetUserPaperUsage,
   getDefaultJuneSessionExpiryMs,
+  getThreeDayTrialExpiryMs,
+  syncTrialRolloutAnchor,
+  grantThreeDayTrialToAllUnpaidUsers,
   formatExpiryInputValue,
   parseDateInputToEndOfDayMs,
   formatDisplayDate,
   isAdminAccount,
-  DEMO_DURATION_DAYS,
   DEMO_DAILY_PAPER_LIMIT,
   ADMIN_WHATSAPP_DISPLAY,
 } from '../services/subscriptionService';
@@ -45,7 +47,27 @@ interface SubscriptionManagementProps {
 
 type StatusFilter = 'ALL' | 'PAID' | 'TRIAL' | 'EXPIRED_LOCKED';
 
-const formatWhatsAppDirectLink = (phone?: string, userName?: string, schoolName?: string): string | null => {
+interface WhatsAppPlanMessageOptions {
+  phone?: string;
+  userName?: string;
+  schoolName?: string;
+  planName?: string;
+  expiresAt?: number | null;
+  durationMonths?: number;
+  dailyPaperLimit?: number;
+  status?: SubscriptionPlanStatus;
+}
+
+const formatWhatsAppDirectLink = ({
+  phone,
+  userName,
+  schoolName,
+  planName,
+  expiresAt,
+  durationMonths,
+  dailyPaperLimit,
+  status = 'paid',
+}: WhatsAppPlanMessageOptions): string | null => {
   const digits = String(phone || '').replace(/\D/g, '');
   if (digits.length < 10) return null;
   let intl = digits;
@@ -56,8 +78,54 @@ const formatWhatsAppDirectLink = (phone?: string, userName?: string, schoolName?
   } else if (digits.startsWith('0092')) {
     intl = digits.slice(2);
   }
-  const greeting = `Assalam-o-Alaikum ${userName || ''}${schoolName ? ` (${schoolName})` : ''}, regarding your APLUS ExamGen subscription: `;
-  return `https://wa.me/${intl}?text=${encodeURIComponent(greeting)}`;
+
+  const displaySchool =
+    (schoolName && schoolName.trim()) ||
+    (userName && userName.trim()) ||
+    'Respected School / Institute';
+
+  const resolvedPlanName =
+    (planName && planName.trim()) ||
+    (status === 'paid'
+      ? durationMonths && durationMonths > 0
+        ? `${durationMonths}-Month Paid Plan`
+        : 'Paid Session Plan'
+      : status === 'trial'
+        ? '3-Day Free Trial'
+        : 'Subscription Plan');
+
+  const expiryLabel =
+    expiresAt === null || expiresAt === undefined
+      ? 'Unlimited Validity (No Expiry)'
+      : formatDisplayDate(expiresAt);
+
+  const monthPhrase =
+    durationMonths && durationMonths > 0
+      ? `for ${durationMonths} ${durationMonths === 1 ? 'Month' : 'Months'} (valid until *${expiryLabel}*)`
+      : `valid until *${expiryLabel}*`;
+
+  const limitLine =
+    dailyPaperLimit && dailyPaperLimit > 0
+      ? `• Daily Limit: Up to ${dailyPaperLimit} papers per day`
+      : '• Paper Generation: Unlimited papers for all classes and subjects';
+
+  const messageLines = [
+    'Assalam-o-Alaikum,',
+    `*${displaySchool}*`,
+    '',
+    'Welcome to *APLUS ExamGen*!',
+    '',
+    '*Subscription Plan Details:*',
+    `• Plan: *${resolvedPlanName}*`,
+    `• Valid Till: *${expiryLabel}*`,
+    limitLine,
+    '',
+    `Your subscription access is active ${monthPhrase}. You can now easily generate papers for your school up to *${expiryLabel}*.`,
+    '',
+    'Thank you for choosing *APLUS ExamGen*!',
+  ];
+
+  return `https://wa.me/${intl}?text=${encodeURIComponent(messageLines.join('\n'))}`;
 };
 
 const formatLastActiveLabel = (ms?: number): string => {
@@ -78,6 +146,7 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
   const [visibleLimit, setVisibleLimit] = useState<number>(100);
   const [isLoading, setIsLoading] = useState<boolean>(() => getCachedActiveUsers3MSync().length === 0);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isGrantingBulkTrial, setIsGrantingBulkTrial] = useState(false);
   const [isSearchingDb, setIsSearchingDb] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
@@ -90,6 +159,8 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
   const [editPlanName, setEditPlanName] = useState('Session Plan (Till 30 June)');
   const [editNoExpiry, setEditNoExpiry] = useState(false);
   const [editExpiryDate, setEditExpiryDate] = useState('');
+  const [editDurationMonths, setEditDurationMonths] = useState<number | ''>('');
+  const [editChargedPrice, setEditChargedPrice] = useState('');
   const [editDailyUnlimited, setEditDailyUnlimited] = useState(true);
   const [editDailyLimit, setEditDailyLimit] = useState<number>(20);
   const [editMonthlyUnlimited, setEditMonthlyUnlimited] = useState(true);
@@ -108,6 +179,7 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
     else if (users.length === 0) setIsLoading(true);
 
     try {
+      await syncTrialRolloutAnchor();
       const { users: activeList, activityMap: recentMap } = await getActiveSubscriptionUsers(forceRefresh);
       const nonAdminUsers = (activeList || []).filter((u) => u && !isAdminAccount(u));
       if (nonAdminUsers.length > 0 || forceRefresh) {
@@ -122,6 +194,34 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
+    }
+  };
+
+  const handleGrantThreeDayTrialToAllUnpaid = async () => {
+    if (isGrantingBulkTrial) return;
+    setIsGrantingBulkTrial(true);
+    try {
+      const { updatedCount, trialSubscription } = await grantThreeDayTrialToAllUnpaidUsers(
+        users,
+        user.email || 'Admin'
+      );
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.subscription?.status === 'paid' || u.subscription?.status === 'revoked'
+            ? u
+            : { ...u, subscription: trialSubscription }
+        )
+      );
+      showToast(
+        'success',
+        `3-Day Free Trial (Today, Tomorrow & Day After Tomorrow, valid till ${formatDisplayDate(
+          trialSubscription.expiresAt
+        )}) granted to ${updatedCount} unpaid active schools. Paid accounts remain unchanged.`
+      );
+    } catch (_) {
+      showToast('error', 'Could not grant 3-day trial to unpaid accounts. Please try again.');
+    } finally {
+      setIsGrantingBulkTrial(false);
     }
   };
 
@@ -224,6 +324,7 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
         u.instituteProfile?.instituteName,
         u.instituteProfile?.contactNumber,
         evalData.subscription.planName,
+        evalData.subscription.chargedPrice,
         evalData.subscription.adminNote,
       ]
         .filter(Boolean)
@@ -246,6 +347,8 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
         setEditPlanName('Session Plan (Till 30 June)');
         setEditNoExpiry(false);
         setEditExpiryDate(formatExpiryInputValue(defaultJuneMs));
+        setEditDurationMonths(currentSub.durationMonths || '');
+        setEditChargedPrice(currentSub.chargedPrice || '');
         setEditDailyUnlimited(true);
         setEditDailyLimit(20);
         setEditMonthlyUnlimited(true);
@@ -261,7 +364,7 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
         (currentSub.status === 'paid'
           ? 'Session Plan (Till 30 June)'
           : currentSub.status === 'trial'
-            ? '3-Day Free Demo'
+            ? '3-Day Free Trial'
             : 'Access Revoked')
     );
 
@@ -273,9 +376,12 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
       setEditExpiryDate(formatExpiryInputValue(currentSub.expiresAt));
     }
 
+    setEditDurationMonths(currentSub.durationMonths || '');
+    setEditChargedPrice(currentSub.chargedPrice || '');
+
     const dLimit = Number(currentSub.dailyPaperLimit || 0);
     setEditDailyUnlimited(dLimit <= 0);
-    setEditDailyLimit(dLimit > 0 ? dLimit : currentSub.status === 'trial' ? DEMO_DAILY_PAPER_LIMIT : 20);
+    setEditDailyLimit(dLimit > 0 ? dLimit : 20);
 
     const mLimit = Number(currentSub.monthlyPaperLimit || 0);
     setEditMonthlyUnlimited(mLimit <= 0);
@@ -287,7 +393,12 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
   const handleStatusChangeInModal = (nextStatus: SubscriptionPlanStatus) => {
     setEditStatus(nextStatus);
     if (nextStatus === 'paid') {
-      if (!editPlanName || editPlanName.toLowerCase().includes('demo') || editPlanName.toLowerCase().includes('revoked')) {
+      if (
+        !editPlanName ||
+        editPlanName.toLowerCase().includes('demo') ||
+        editPlanName.toLowerCase().includes('trial') ||
+        editPlanName.toLowerCase().includes('revoked')
+      ) {
         setEditPlanName('Session Plan (Till 30 June)');
       }
       // If current expiry is already passed or less than 7 days away, default to 30 June
@@ -299,10 +410,11 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
         setEditDailyUnlimited(true);
       }
     } else if (nextStatus === 'trial') {
-      setEditPlanName('3-Day Free Demo');
+      setEditPlanName('3-Day Free Trial');
       setEditNoExpiry(false);
-      const threeDaysMs = Date.now() + DEMO_DURATION_DAYS * 24 * 60 * 60 * 1000;
-      setEditExpiryDate(formatExpiryInputValue(threeDaysMs));
+      setEditDurationMonths('');
+      const threeDayTrialEndMs = getThreeDayTrialExpiryMs(Date.now());
+      setEditExpiryDate(formatExpiryInputValue(threeDayTrialEndMs));
       setEditDailyUnlimited(false);
       setEditDailyLimit(DEMO_DAILY_PAPER_LIMIT);
       setEditMonthlyUnlimited(true);
@@ -311,29 +423,43 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
     }
   };
 
-  const applyExpiryPreset = (preset: 'june30' | '6m' | '7m' | '1y' | 'none') => {
+  const applyMonthsDuration = (months: number) => {
+    if (!Number.isFinite(months) || months <= 0) return;
+    const cleanMonths = Math.max(1, Math.min(60, Math.floor(months)));
+    setEditNoExpiry(false);
+    setEditDurationMonths(cleanMonths);
+    const d = new Date();
+    d.setMonth(d.getMonth() + cleanMonths);
+    const endOfDayMs = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999).getTime();
+    setEditExpiryDate(formatExpiryInputValue(endOfDayMs));
+    if (editStatus === 'paid') {
+      setEditPlanName(
+        cleanMonths === 12
+          ? '1-Year Paid Plan'
+          : `${cleanMonths}-Month Paid Plan (Till ${formatDisplayDate(endOfDayMs)})`
+      );
+    }
+  };
+
+  const applyExpiryPreset = (preset: '1m' | '2m' | '3m' | '6m' | '7m' | '1y' | 'june30' | 'none') => {
     if (preset === 'none') {
       setEditNoExpiry(true);
+      setEditDurationMonths('');
       return;
     }
     setEditNoExpiry(false);
     if (preset === 'june30') {
+      setEditDurationMonths('');
       setEditExpiryDate(formatExpiryInputValue(getDefaultJuneSessionExpiryMs()));
       if (editStatus === 'paid') setEditPlanName('Session Plan (Till 30 June)');
       return;
     }
-    const d = new Date();
-    if (preset === '6m') {
-      d.setMonth(d.getMonth() + 6);
-      if (editStatus === 'paid') setEditPlanName('6-Month Paid Plan');
-    } else if (preset === '7m') {
-      d.setMonth(d.getMonth() + 7);
-      if (editStatus === 'paid') setEditPlanName('7-Month Paid Plan');
-    } else if (preset === '1y') {
-      d.setFullYear(d.getFullYear() + 1);
-      if (editStatus === 'paid') setEditPlanName('1-Year Paid Plan');
-    }
-    setEditExpiryDate(formatExpiryInputValue(d.getTime()));
+    if (preset === '1m') return applyMonthsDuration(1);
+    if (preset === '2m') return applyMonthsDuration(2);
+    if (preset === '3m') return applyMonthsDuration(3);
+    if (preset === '6m') return applyMonthsDuration(6);
+    if (preset === '7m') return applyMonthsDuration(7);
+    if (preset === '1y') return applyMonthsDuration(12);
   };
 
   const handleSaveSubscription = async () => {
@@ -358,12 +484,17 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
           (editStatus === 'paid'
             ? 'Paid Session Plan'
             : editStatus === 'trial'
-              ? '3-Day Free Demo'
+              ? '3-Day Free Trial'
               : 'Access Revoked'),
         startedAt: editingUser.subscription?.startedAt || Date.now(),
         expiresAt: editStatus === 'revoked' ? editingUser.subscription?.expiresAt ?? null : expiresAtMs,
         dailyPaperLimit,
         monthlyPaperLimit,
+        chargedPrice: editChargedPrice.trim() || undefined,
+        durationMonths:
+          typeof editDurationMonths === 'number' && editDurationMonths > 0
+            ? editDurationMonths
+            : undefined,
         updatedAt: Date.now(),
         updatedBy: user.email || 'Admin',
         adminNote: editAdminNote.trim() || undefined,
@@ -427,7 +558,7 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold bg-[#FBF6EE] text-[#9E763B] border border-[#E6D5B8]">
             <Clock size={13} />
             <span>
-              FREE DEMO · {evalData.daysRemaining ?? 0}d left
+              3-DAY TRIAL · {evalData.daysRemaining ?? 0}d left
             </span>
           </span>
         );
@@ -437,7 +568,7 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
             <AlertCircle size={13} />
             <span>
-              {evalData.subscription.status === 'paid' ? 'PAID' : 'DEMO'} · LIMIT REACHED
+              {evalData.subscription.status === 'paid' ? 'PAID' : 'TRIAL'} · LIMIT REACHED
             </span>
           </span>
         );
@@ -445,7 +576,7 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
         return (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold bg-red-50 text-red-700 border border-red-200">
             <Lock size={13} />
-            <span>DEMO EXPIRED</span>
+            <span>TRIAL EXPIRED</span>
           </span>
         );
       case 'paid_expired':
@@ -487,12 +618,25 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
                 Paid Users Setup
               </h1>
               <p className="text-[11px] text-[#64748B] truncate hidden sm:block">
-                Manage 3-Day Free Demos, Manual WhatsApp Paid Activations &amp; Paper Generation Limits
+                Manage 3-Day Free Trials, Manual WhatsApp Paid Activations &amp; Paper Generation Limits
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleGrantThreeDayTrialToAllUnpaid}
+              disabled={isGrantingBulkTrial}
+              className="px-3 py-2 rounded-lg bg-[#C29B61] hover:bg-[#B0894F] text-white font-semibold text-xs flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer disabled:opacity-60"
+              title="Grant 3-Day Free Trial (Today, Tomorrow & Day After Tomorrow) to all unpaid active schools"
+            >
+              <Clock size={14} className={isGrantingBulkTrial ? 'animate-spin' : ''} />
+              <span className="hidden sm:inline">
+                {isGrantingBulkTrial ? 'Granting 3-Day Trial...' : 'Grant 3-Day Trial (Unpaid)'}
+              </span>
+              <span className="sm:hidden">3-Day Trial</span>
+            </button>
             <button
               type="button"
               onClick={() => setShowInstructions((prev) => !prev)}
@@ -551,7 +695,7 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
                     Admin Guide: How to Verify Payments &amp; Grant Paid Access
                   </h2>
                   <p className="text-xs text-[#64748B] mt-0.5">
-                    Step-by-step instructions for managing Free Demos, Paid Session Plans, and Daily/Monthly Paper Limits
+                    Step-by-step instructions for managing 3-Day Free Trials, Paid Session Plans, and Daily/Monthly Paper Limits
                   </p>
                 </div>
               </div>
@@ -567,10 +711,10 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5">
               <div className="bg-[#FBF9F5] border border-[#EFECE6] rounded-xl p-3.5">
                 <span className="inline-block text-[10px] font-extrabold uppercase tracking-wider text-[#B58B4C] mb-1">
-                  Step 1 · Automatic 3-Day Demo
+                  Step 1 · 3-Day Free Trial (5/Day)
                 </span>
                 <p className="text-xs text-[#334155] leading-relaxed">
-                  Every newly registered user automatically receives a <strong>3-Day Free Demo</strong> strictly limited to <strong>5 papers per day</strong>. After 3 days (or after 5 papers in a day), paper generation locks automatically.
+                  All active unpaid schools and newly registered users receive a <strong>3-Day Free Trial</strong> limited to <strong>5 papers per day</strong>. After 3 days, they can still open the app, but paper generation is locked until a Paid Plan is activated.
                 </p>
               </div>
 
@@ -785,11 +929,16 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
                 </thead>
                 <tbody className="divide-y divide-[#F1F5F9] text-sm">
                   {filteredUsers.slice(0, visibleLimit).map(({ user: u, evalData }) => {
-                    const waLink = formatWhatsAppDirectLink(
-                      u.whatsapp || u.mobile || u.instituteProfile?.contactNumber,
-                      u.name,
-                      u.instituteProfile?.instituteName
-                    );
+                    const waLink = formatWhatsAppDirectLink({
+                      phone: u.whatsapp || u.mobile || u.instituteProfile?.contactNumber,
+                      userName: u.name,
+                      schoolName: u.instituteProfile?.instituteName,
+                      planName: evalData.subscription.planName,
+                      expiresAt: evalData.expiresAt,
+                      durationMonths: evalData.subscription.durationMonths,
+                      dailyPaperLimit: evalData.dailyLimit,
+                      status: evalData.subscription.status,
+                    });
                     const isCurrentlyPaidActive =
                       evalData.subscription.status === 'paid' && evalData.state !== 'paid_expired';
 
@@ -804,9 +953,18 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
                             {u.instituteProfile?.instituteName ? `${u.name} · ` : ''}
                             {u.email}
                           </div>
-                          {evalData.subscription.adminNote && (
-                            <div className="mt-1.5 inline-block text-[11px] bg-[#F8FAFC] border border-[#E2E8F0] text-[#475569] px-2 py-0.5 rounded">
-                              Note: {evalData.subscription.adminNote}
+                          {(evalData.subscription.chargedPrice || evalData.subscription.adminNote) && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                              {evalData.subscription.chargedPrice && (
+                                <span className="inline-block text-[11px] font-bold bg-emerald-50 border border-emerald-200 text-emerald-800 px-2 py-0.5 rounded">
+                                  Price: Rs. {evalData.subscription.chargedPrice}
+                                </span>
+                              )}
+                              {evalData.subscription.adminNote && (
+                                <span className="inline-block text-[11px] bg-[#F8FAFC] border border-[#E2E8F0] text-[#475569] px-2 py-0.5 rounded">
+                                  Note: {evalData.subscription.adminNote}
+                                </span>
+                              )}
                             </div>
                           )}
                         </td>
@@ -1025,20 +1183,50 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
                 </div>
               </div>
 
-              {/* 2. Plan Name & Expiry Date */}
+              {/* 2. Plan Name, Duration in Months & Expiry Date */}
               {editStatus !== 'revoked' && (
                 <div className="space-y-4 bg-[#FBF9F5] border border-[#EFECE6] rounded-xl p-4">
-                  <div>
-                    <label className="block text-xs font-bold text-[#334155] mb-1.5">
-                      Plan Label
-                    </label>
-                    <input
-                      type="text"
-                      value={editPlanName}
-                      onChange={(e) => setEditPlanName(e.target.value)}
-                      placeholder="e.g., Session Plan (Till 30 June)"
-                      className="w-full px-3.5 py-2 rounded-lg bg-white border border-[#D8CFC0] text-sm font-medium text-[#0F172A] focus:outline-none focus:border-[#C29B61]"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-[#334155] mb-1.5">
+                        Plan Label
+                      </label>
+                      <input
+                        type="text"
+                        value={editPlanName}
+                        onChange={(e) => setEditPlanName(e.target.value)}
+                        placeholder="e.g., 3-Month Paid Plan"
+                        className="w-full px-3.5 py-2 rounded-lg bg-white border border-[#D8CFC0] text-sm font-medium text-[#0F172A] focus:outline-none focus:border-[#C29B61]"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-[#334155] mb-1.5">
+                        Access Duration (Months)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          min={1}
+                          max={60}
+                          value={editDurationMonths}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (!val) {
+                              setEditDurationMonths('');
+                              return;
+                            }
+                            const num = Math.max(1, Math.min(60, Number(val) || 1));
+                            applyMonthsDuration(num);
+                          }}
+                          placeholder="e.g., 3 or 6"
+                          className="w-full px-3.5 py-2 rounded-lg bg-white border border-[#D8CFC0] text-sm font-bold text-[#0F172A] focus:outline-none focus:border-[#C29B61]"
+                        />
+                        <span className="text-xs font-semibold text-[#64748B] whitespace-nowrap">
+                          Months
+                        </span>
+                      </div>
+                    </div>
                   </div>
 
                   <div>
@@ -1058,8 +1246,63 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
                       </label>
                     </div>
 
-                    {/* Quick Expiry Presets */}
+                    {/* Quick Month & Session Presets */}
                     <div className="flex flex-wrap gap-1.5 mb-2.5">
+                      <button
+                        type="button"
+                        onClick={() => applyExpiryPreset('1m')}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                          editDurationMonths === 1
+                            ? 'bg-[#C29B61] text-white border-[#C29B61]'
+                            : 'bg-white hover:bg-[#F3ECE0] border-[#E2D9C8] text-[#475569]'
+                        }`}
+                      >
+                        +1 Month
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyExpiryPreset('2m')}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                          editDurationMonths === 2
+                            ? 'bg-[#C29B61] text-white border-[#C29B61]'
+                            : 'bg-white hover:bg-[#F3ECE0] border-[#E2D9C8] text-[#475569]'
+                        }`}
+                      >
+                        +2 Months
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyExpiryPreset('3m')}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                          editDurationMonths === 3
+                            ? 'bg-[#C29B61] text-white border-[#C29B61]'
+                            : 'bg-white hover:bg-[#F3ECE0] border-[#E2D9C8] text-[#475569]'
+                        }`}
+                      >
+                        +3 Months
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyExpiryPreset('6m')}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                          editDurationMonths === 6
+                            ? 'bg-[#C29B61] text-white border-[#C29B61]'
+                            : 'bg-white hover:bg-[#F3ECE0] border-[#E2D9C8] text-[#475569]'
+                        }`}
+                      >
+                        +6 Months
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyExpiryPreset('7m')}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                          editDurationMonths === 7
+                            ? 'bg-[#C29B61] text-white border-[#C29B61]'
+                            : 'bg-white hover:bg-[#F3ECE0] border-[#E2D9C8] text-[#475569]'
+                        }`}
+                      >
+                        +7 Months
+                      </button>
                       <button
                         type="button"
                         onClick={() => applyExpiryPreset('june30')}
@@ -1069,22 +1312,12 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
                       </button>
                       <button
                         type="button"
-                        onClick={() => applyExpiryPreset('6m')}
-                        className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#F3ECE0] border border-[#E2D9C8] text-[11px] font-bold text-[#475569] transition-colors cursor-pointer"
-                      >
-                        +6 Months
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => applyExpiryPreset('7m')}
-                        className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#F3ECE0] border border-[#E2D9C8] text-[11px] font-bold text-[#475569] transition-colors cursor-pointer"
-                      >
-                        +7 Months
-                      </button>
-                      <button
-                        type="button"
                         onClick={() => applyExpiryPreset('1y')}
-                        className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#F3ECE0] border border-[#E2D9C8] text-[11px] font-bold text-[#475569] transition-colors cursor-pointer"
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                          editDurationMonths === 12
+                            ? 'bg-[#C29B61] text-white border-[#C29B61]'
+                            : 'bg-white hover:bg-[#F3ECE0] border-[#E2D9C8] text-[#475569]'
+                        }`}
                       >
                         +1 Year
                       </button>
@@ -1242,18 +1475,33 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
                 </div>
               )}
 
-              {/* 4. Admin Payment Note */}
-              <div>
-                <label className="block text-xs font-bold text-[#334155] mb-1.5">
-                  Admin Payment Note (Optional · Visible only to Admin)
-                </label>
-                <input
-                  type="text"
-                  value={editAdminNote}
-                  onChange={(e) => setEditAdminNote(e.target.value)}
-                  placeholder="e.g., JazzCash Rs. 3,000 verified on WhatsApp (15 Dec)"
-                  className="w-full px-3.5 py-2 rounded-lg bg-white border border-[#E2E8F0] text-sm text-[#0F172A] focus:outline-none focus:border-[#C29B61]"
-                />
+              {/* 4. Price Charged & Admin Payment Note (Visible only to Admin) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-[#334155] mb-1.5">
+                    Price Charged (Rs. · Admin Record Only)
+                  </label>
+                  <input
+                    type="text"
+                    value={editChargedPrice}
+                    onChange={(e) => setEditChargedPrice(e.target.value)}
+                    placeholder="e.g., 1250 (3M) or 2500 (6M)"
+                    className="w-full px-3.5 py-2 rounded-lg bg-white border border-[#E2E8F0] text-sm font-semibold text-[#0F172A] focus:outline-none focus:border-[#C29B61]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#334155] mb-1.5">
+                    Admin Payment Note (Admin Record Only)
+                  </label>
+                  <input
+                    type="text"
+                    value={editAdminNote}
+                    onChange={(e) => setEditAdminNote(e.target.value)}
+                    placeholder="e.g., JazzCash verified on WhatsApp"
+                    className="w-full px-3.5 py-2 rounded-lg bg-white border border-[#E2E8F0] text-sm text-[#0F172A] focus:outline-none focus:border-[#C29B61]"
+                  />
+                </div>
               </div>
 
               {/* 5. Current Usage & Reset Tools */}
@@ -1293,24 +1541,65 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
             </div>
 
             {/* Modal Footer */}
-            <div className="px-6 py-4 border-t border-[#EFECE6] bg-[#FBF9F5] flex items-center justify-end gap-2.5 sticky bottom-0">
-              <button
-                type="button"
-                onClick={() => setEditingUser(null)}
-                disabled={isSaving}
-                className="px-4 py-2 rounded-xl bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-xs font-bold text-[#475569] cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveSubscription}
-                disabled={isSaving}
-                className="px-5 py-2 rounded-xl bg-[#C29B61] hover:bg-[#B0894F] text-white text-xs font-bold shadow-sm inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
-              >
-                <CheckCircle2 size={15} />
-                <span>{isSaving ? 'Saving Access...' : 'Save Access Settings'}</span>
-              </button>
+            <div className="px-6 py-4 border-t border-[#EFECE6] bg-[#FBF9F5] flex flex-wrap items-center justify-between gap-2.5 sticky bottom-0">
+              {(() => {
+                const previewExpiryMs = editNoExpiry
+                  ? null
+                  : parseDateInputToEndOfDayMs(editExpiryDate) ?? getDefaultJuneSessionExpiryMs();
+                const previewDailyLimit = editDailyUnlimited
+                  ? 0
+                  : Math.max(1, Math.floor(Number(editDailyLimit) || 1));
+                const modalWaLink = formatWhatsAppDirectLink({
+                  phone:
+                    editingUser.whatsapp ||
+                    editingUser.mobile ||
+                    editingUser.instituteProfile?.contactNumber,
+                  userName: editingUser.name,
+                  schoolName: editingUser.instituteProfile?.instituteName,
+                  planName: editPlanName,
+                  expiresAt: previewExpiryMs,
+                  durationMonths:
+                    typeof editDurationMonths === 'number' && editDurationMonths > 0
+                      ? editDurationMonths
+                      : undefined,
+                  dailyPaperLimit: previewDailyLimit,
+                  status: editStatus,
+                });
+                return modalWaLink ? (
+                  <a
+                    href={modalWaLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3.5 py-2 rounded-xl bg-[#25D366] hover:bg-[#1EB958] text-white text-xs font-bold shadow-sm inline-flex items-center gap-1.5 transition-colors"
+                    title="Send English subscription confirmation message on WhatsApp"
+                  >
+                    <MessageCircle size={14} />
+                    <span>Send WhatsApp Message</span>
+                  </a>
+                ) : (
+                  <span />
+                );
+              })()}
+
+              <div className="flex items-center gap-2.5 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => setEditingUser(null)}
+                  disabled={isSaving}
+                  className="px-4 py-2 rounded-xl bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-xs font-bold text-[#475569] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveSubscription}
+                  disabled={isSaving}
+                  className="px-5 py-2 rounded-xl bg-[#C29B61] hover:bg-[#B0894F] text-white text-xs font-bold shadow-sm inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  <CheckCircle2 size={15} />
+                  <span>{isSaving ? 'Saving Access...' : 'Save Access Settings'}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

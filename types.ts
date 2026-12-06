@@ -24,6 +24,8 @@ export interface UserSubscription {
   expiresAt: number | null; // null = no expiry date (unlimited duration)
   dailyPaperLimit: number;  // 0 = unlimited; default 5 for 3-day demo
   monthlyPaperLimit: number; // 0 = unlimited
+  chargedPrice?: string;    // Admin-only record of price charged (e.g. "1250", "2500")
+  durationMonths?: number;  // Optional duration in months granted by Admin
   updatedAt?: number;
   updatedBy?: string;
   adminNote?: string;

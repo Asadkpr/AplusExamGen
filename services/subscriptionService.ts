@@ -6,11 +6,89 @@ import { executeAsAdmin, patchCachedUser } from './authService';
 
 export const DEMO_DURATION_DAYS = 3;
 export const DEMO_DURATION_MS = DEMO_DURATION_DAYS * 24 * 60 * 60 * 1000;
-export const DEMO_DAILY_PAPER_LIMIT = 5;
+export const DEMO_DAILY_PAPER_LIMIT = 5; // 5 papers per day during the 3-day free trial
 export const ADMIN_WHATSAPP_DISPLAY = '0300-7634001';
 export const ADMIN_WHATSAPP_NUMBER = '923007634001';
 
 const ADMIN_EMAIL = 'admin@aplusexamgen.com';
+const TRIAL_ROLLOUT_STORAGE_KEY = 'aplus_trial_rollout_start_v1';
+const DEFAULT_ROLLOUT_ANCHOR_MS = new Date(2026, 11, 6, 0, 0, 0, 0).getTime();
+
+export const getStartOfDayMs = (baseMs: number = Date.now()): number => {
+  const d = new Date(baseMs);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime();
+};
+
+/**
+ * Returns end-of-day timestamp (23:59:59.999) for a 3-calendar-day trial
+ * that includes Day 1 (start day / today), Day 2 (tomorrow), and Day 3 (day after tomorrow).
+ */
+export const getThreeDayTrialExpiryMs = (baseMs: number = Date.now()): number => {
+  const d = new Date(baseMs);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + (DEMO_DURATION_DAYS - 1), 23, 59, 59, 999).getTime();
+};
+
+let cachedRolloutStartMs: number | null = null;
+
+export const getTrialRolloutStartMs = (): number => {
+  if (cachedRolloutStartMs && Number.isFinite(cachedRolloutStartMs) && cachedRolloutStartMs > 0) {
+    return cachedRolloutStartMs;
+  }
+  try {
+    const stored = localStorage.getItem(TRIAL_ROLLOUT_STORAGE_KEY);
+    if (stored) {
+      const parsed = Number(stored);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        cachedRolloutStartMs = parsed;
+        return parsed;
+      }
+    }
+    cachedRolloutStartMs = DEFAULT_ROLLOUT_ANCHOR_MS;
+    localStorage.setItem(TRIAL_ROLLOUT_STORAGE_KEY, String(DEFAULT_ROLLOUT_ANCHOR_MS));
+    return DEFAULT_ROLLOUT_ANCHOR_MS;
+  } catch {
+    return DEFAULT_ROLLOUT_ANCHOR_MS;
+  }
+};
+
+export const syncTrialRolloutAnchor = async (): Promise<number> => {
+  try {
+    const ref = doc(db, 'visibility_settings', 'trial_rollout_v1');
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const data = snap.data();
+      const cloudStart = Number(data?.rolloutStartMs || 0);
+      if (Number.isFinite(cloudStart) && cloudStart > 0) {
+        cachedRolloutStartMs = cloudStart;
+        try {
+          localStorage.setItem(TRIAL_ROLLOUT_STORAGE_KEY, String(cloudStart));
+        } catch (_) {}
+        return cloudStart;
+      }
+    }
+    const startMs = getTrialRolloutStartMs();
+    const expiresAtMs = getThreeDayTrialExpiryMs(startMs);
+    await setDoc(
+      ref,
+      {
+        rolloutStartMs: startMs,
+        expiresAtMs,
+        updatedAt: Date.now(),
+      },
+      { merge: true }
+    );
+    return startMs;
+  } catch (_) {
+    return getTrialRolloutStartMs();
+  }
+};
+
+// Trigger background sync of the 3-day trial rollout anchor on startup
+if (typeof window !== 'undefined') {
+  setTimeout(() => {
+    syncTrialRolloutAnchor().catch(() => {});
+  }, 50);
+}
 
 export const isAdminAccount = (user?: User | null): boolean => {
   if (!user) return false;
@@ -76,38 +154,109 @@ export const formatDisplayDate = (ms?: number | null): string => {
 
 export const createDefaultTrialSubscription = (startedAt: number = Date.now()): UserSubscription => ({
   status: 'trial',
-  planName: '3-Day Free Demo',
+  planName: '3-Day Free Trial',
   startedAt,
-  expiresAt: startedAt + DEMO_DURATION_MS,
+  expiresAt: getThreeDayTrialExpiryMs(startedAt),
   dailyPaperLimit: DEMO_DAILY_PAPER_LIMIT,
   monthlyPaperLimit: 0,
   updatedAt: startedAt,
 });
 
 export const getEffectiveSubscription = (user: User): UserSubscription => {
-  if (user.subscription && user.subscription.status) {
+  const rolloutStartMs = getTrialRolloutStartMs();
+  const rolloutExpiryMs = getThreeDayTrialExpiryMs(rolloutStartMs);
+
+  // 1. Preserve Paid users completely untouched so they can generate papers for every class & subject
+  if (user.subscription && user.subscription.status === 'paid') {
     return {
-      status: user.subscription.status,
-      planName:
-        user.subscription.planName ||
-        (user.subscription.status === 'paid'
-          ? 'Paid Session Plan'
-          : user.subscription.status === 'revoked'
-            ? 'Access Revoked'
-            : '3-Day Free Demo'),
+      status: 'paid',
+      planName: user.subscription.planName || 'Paid Session Plan',
       startedAt: Number(user.subscription.startedAt || user.createdAt || Date.now()),
       expiresAt:
-        user.subscription.expiresAt === null
+        user.subscription.expiresAt === null || user.subscription.expiresAt === undefined
           ? null
-          : Number(user.subscription.expiresAt || (user.createdAt || Date.now()) + DEMO_DURATION_MS),
-      dailyPaperLimit: Math.max(0, Number(user.subscription.dailyPaperLimit ?? (user.subscription.status === 'trial' ? DEMO_DAILY_PAPER_LIMIT : 0))),
+          : Number(user.subscription.expiresAt),
+      dailyPaperLimit: Math.max(0, Number(user.subscription.dailyPaperLimit ?? 0)),
       monthlyPaperLimit: Math.max(0, Number(user.subscription.monthlyPaperLimit ?? 0)),
+      chargedPrice: user.subscription.chargedPrice,
+      durationMonths: user.subscription.durationMonths,
       updatedAt: user.subscription.updatedAt,
       updatedBy: user.subscription.updatedBy,
       adminNote: user.subscription.adminNote,
     };
   }
-  const baseStart = Number(user.createdAt || Date.now());
+
+  // 2. Preserve explicitly revoked users
+  if (user.subscription && user.subscription.status === 'revoked') {
+    return {
+      status: 'revoked',
+      planName: user.subscription.planName || 'Access Revoked',
+      startedAt: Number(user.subscription.startedAt || user.createdAt || Date.now()),
+      expiresAt:
+        user.subscription.expiresAt === null || user.subscription.expiresAt === undefined
+          ? null
+          : Number(user.subscription.expiresAt),
+      dailyPaperLimit: Math.max(0, Number(user.subscription.dailyPaperLimit ?? 0)),
+      monthlyPaperLimit: Math.max(0, Number(user.subscription.monthlyPaperLimit ?? 0)),
+      chargedPrice: user.subscription.chargedPrice,
+      durationMonths: user.subscription.durationMonths,
+      updatedAt: user.subscription.updatedAt,
+      updatedBy: user.subscription.updatedBy,
+      adminNote: user.subscription.adminNote,
+    };
+  }
+
+  // 3. Unpaid users (existing active unpaid schools OR new users on 3-day trial)
+  const userCreatedAt = Number(user.createdAt || 0);
+  const isExistingPreRolloutSchool = userCreatedAt <= 0 || userCreatedAt < rolloutStartMs;
+
+  if (user.subscription && user.subscription.status === 'trial') {
+    const wasExplicitlyEditedByAdminAfterRollout =
+      Boolean(user.subscription.updatedBy) &&
+      Number(user.subscription.updatedAt || 0) >= rolloutStartMs;
+
+    if (wasExplicitlyEditedByAdminAfterRollout) {
+      return {
+        status: 'trial',
+        planName: user.subscription.planName || '3-Day Free Trial',
+        startedAt: Number(user.subscription.startedAt || rolloutStartMs),
+        expiresAt:
+          user.subscription.expiresAt === null
+            ? null
+            : Number(user.subscription.expiresAt || rolloutExpiryMs),
+        dailyPaperLimit: Math.max(0, Number(user.subscription.dailyPaperLimit ?? 0)),
+        monthlyPaperLimit: Math.max(0, Number(user.subscription.monthlyPaperLimit ?? 0)),
+        chargedPrice: user.subscription.chargedPrice,
+        durationMonths: user.subscription.durationMonths,
+        updatedAt: user.subscription.updatedAt,
+        updatedBy: user.subscription.updatedBy,
+        adminNote: user.subscription.adminNote,
+      };
+    }
+
+    const trialBaseStart = isExistingPreRolloutSchool
+      ? rolloutStartMs
+      : Number(user.subscription.startedAt || userCreatedAt || Date.now());
+
+    return {
+      status: 'trial',
+      planName: '3-Day Free Trial',
+      startedAt: trialBaseStart,
+      expiresAt: getThreeDayTrialExpiryMs(trialBaseStart),
+      dailyPaperLimit: DEMO_DAILY_PAPER_LIMIT,
+      monthlyPaperLimit: 0,
+      chargedPrice: user.subscription.chargedPrice,
+      durationMonths: user.subscription.durationMonths,
+      updatedAt: user.subscription.updatedAt || trialBaseStart,
+      updatedBy: user.subscription.updatedBy,
+      adminNote: user.subscription.adminNote,
+    };
+  }
+
+  // Default for unpaid schools without a subscription object yet:
+  // Existing schools get the 3-day trial starting on rollout day (Today + Tomorrow + Day After Tomorrow);
+  // brand-new users registered after rollout get 3 calendar days starting from their registration day.
+  const baseStart = isExistingPreRolloutSchool ? rolloutStartMs : (userCreatedAt || Date.now());
   return createDefaultTrialSubscription(baseStart);
 };
 
@@ -207,7 +356,7 @@ export const evaluateUserAccess = (user: User | null | undefined, nowMs: number 
       canGeneratePaper: false,
       state: 'revoked',
       subscription: sub,
-      planLabel: 'Access Locked',
+      planLabel: 'Paid Plan Required',
       expiresAt: sub.expiresAt,
       daysRemaining: 0,
       hoursRemaining: 0,
@@ -218,19 +367,19 @@ export const evaluateUserAccess = (user: User | null | undefined, nowMs: number 
       monthlyLimit,
       monthlyRemaining,
       totalGenerated: usage.totalGenerated,
-      blockTitle: 'Subscription Access Required',
-      blockMessage: 'Your paper generation access is currently locked. Please contact Admin on WhatsApp to activate your Paid Session Plan.',
+      blockTitle: 'Please Purchase a Paid Plan First to Generate Papers',
+      blockMessage: 'Your paper generation access requires an active Paid Plan. Please purchase a Paid Plan first and contact Admin on WhatsApp to activate your account.',
     };
   }
 
-  // 2. Expired Trial or Expired Paid Plan
+  // 2. Expired 3-Day Free Trial or Expired Paid Plan
   if (isExpired) {
     const isTrial = sub.status === 'trial';
     return {
       canGeneratePaper: false,
       state: isTrial ? 'trial_expired' : 'paid_expired',
       subscription: sub,
-      planLabel: isTrial ? '3-Day Demo Expired' : 'Paid Plan Expired',
+      planLabel: isTrial ? '3-Day Free Trial Expired' : 'Paid Plan Expired',
       expiresAt: sub.expiresAt,
       daysRemaining: 0,
       hoursRemaining: 0,
@@ -241,21 +390,23 @@ export const evaluateUserAccess = (user: User | null | undefined, nowMs: number 
       monthlyLimit,
       monthlyRemaining,
       totalGenerated: usage.totalGenerated,
-      blockTitle: isTrial ? 'Your 3-Day Free Demo Has Ended' : 'Your Paid Subscription Has Expired',
+      blockTitle: isTrial
+        ? 'Please Purchase a Paid Plan First to Generate Papers'
+        : 'Your Paid Subscription Has Expired',
       blockMessage: isTrial
-        ? 'Your 3-day free demo period is over. Please send your payment via JazzCash, EasyPaisa, or Bank Transfer and confirm on WhatsApp to unlock full paid access.'
-        : `Your paid plan expired on ${formatDisplayDate(sub.expiresAt)}. Please renew your subscription via WhatsApp to continue generating papers.`,
+        ? 'Your 3-day free trial has ended. Please purchase a Paid Plan first before generating papers. Contact Admin on WhatsApp to activate your paid plan.'
+        : `Your paid plan expired on ${formatDisplayDate(sub.expiresAt)}. Please renew your Paid Plan first via WhatsApp to continue generating papers.`,
     };
   }
 
-  // 3. Daily Paper Generation Limit Check (strictly enforced for Demo 5/day and Paid custom daily limits)
+  // 3. Daily Paper Generation Limit Check (if a custom daily limit is configured)
   if (dailyLimit > 0 && usage.dailyUsed >= dailyLimit) {
     const isTrial = sub.status === 'trial';
     return {
       canGeneratePaper: false,
       state: 'daily_limit_reached',
       subscription: sub,
-      planLabel: isTrial ? 'Free Demo (Daily Limit Reached)' : `${sub.planName || 'Paid Plan'} (Daily Limit Reached)`,
+      planLabel: isTrial ? '3-Day Free Trial (Daily Limit Reached)' : `${sub.planName || 'Paid Plan'} (Daily Limit Reached)`,
       expiresAt: sub.expiresAt,
       daysRemaining,
       hoursRemaining,
@@ -268,7 +419,7 @@ export const evaluateUserAccess = (user: User | null | undefined, nowMs: number 
       totalGenerated: usage.totalGenerated,
       blockTitle: `Daily Limit Reached (${usage.dailyUsed}/${dailyLimit} Papers Today)`,
       blockMessage: isTrial
-        ? `Free demo accounts can generate up to ${dailyLimit} papers per day. Upgrade to the Paid Plan via WhatsApp to unlock higher or unlimited daily paper generation.`
+        ? `Your trial account has reached ${dailyLimit} papers for today. Please purchase a Paid Plan via WhatsApp to unlock full paper generation.`
         : `You have reached your daily limit of ${dailyLimit} papers for today. Your limit will reset tomorrow, or contact Admin on WhatsApp to increase your daily paper limit.`,
     };
   }
@@ -301,7 +452,7 @@ export const evaluateUserAccess = (user: User | null | undefined, nowMs: number 
     canGeneratePaper: true,
     state: isPaid ? 'paid_active' : 'trial_active',
     subscription: sub,
-    planLabel: isPaid ? (sub.planName || 'Paid Session Plan') : '3-Day Free Demo',
+    planLabel: isPaid ? (sub.planName || 'Paid Session Plan') : '3-Day Free Trial',
     expiresAt: sub.expiresAt,
     daysRemaining,
     hoursRemaining,
@@ -472,8 +623,9 @@ export const verifyAndRecordPaperGeneration = async (
 
   let latestUser: User = currentUser;
 
-  // 1. Fetch fresh user document directly from Firestore to enforce latest Admin changes & accurate usage
+  // 1. Fetch fresh user document & canonical trial rollout anchor directly from Firestore
   try {
+    await syncTrialRolloutAnchor();
     const snap = await Promise.race([
       getDoc(doc(db, 'users', currentUser.id)),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 6000)),
@@ -508,8 +660,11 @@ export const verifyAndRecordPaperGeneration = async (
     lastGeneratedAt: now,
   };
 
+  const effectiveSub = latestUser.subscription || evaluation.subscription;
+
   const updatedUser: User = {
     ...latestUser,
+    subscription: effectiveSub,
     lastActiveAt: now,
     paperUsage: nextUsage,
   };
@@ -518,7 +673,11 @@ export const verifyAndRecordPaperGeneration = async (
   try {
     await setDoc(
       doc(db, 'users', latestUser.id),
-      { paperUsage: nextUsage, lastActiveAt: now },
+      {
+        subscription: JSON.parse(JSON.stringify(effectiveSub)),
+        paperUsage: nextUsage,
+        lastActiveAt: now,
+      },
       { merge: true }
     );
   } catch (err) {
@@ -537,3 +696,75 @@ export const verifyAndRecordPaperGeneration = async (
     evaluation: evaluateUserAccess(updatedUser, now),
   };
 };
+
+/**
+ * Admin action: Grant/refresh a 3-day free trial (Today + Tomorrow + Day After Tomorrow)
+ * to all active unpaid schools while leaving already-paid accounts completely untouched.
+ */
+export const grantThreeDayTrialToAllUnpaidUsers = async (
+  users: User[],
+  adminEmail: string = 'Admin'
+): Promise<{ updatedCount: number; trialSubscription: UserSubscription }> => {
+  const startMs = getStartOfDayMs(Date.now());
+  const expiresAtMs = getThreeDayTrialExpiryMs(startMs);
+  cachedRolloutStartMs = startMs;
+  try {
+    localStorage.setItem(TRIAL_ROLLOUT_STORAGE_KEY, String(startMs));
+  } catch (_) {}
+
+  try {
+    await setDoc(
+      doc(db, 'visibility_settings', 'trial_rollout_v1'),
+      {
+        rolloutStartMs: startMs,
+        expiresAtMs,
+        updatedAt: Date.now(),
+        updatedBy: adminEmail,
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn('Could not update global trial_rollout_v1 anchor:', err);
+  }
+
+  const trialSub: UserSubscription = {
+    status: 'trial',
+    planName: '3-Day Free Trial',
+    startedAt: startMs,
+    expiresAt: expiresAtMs,
+    dailyPaperLimit: DEMO_DAILY_PAPER_LIMIT,
+    monthlyPaperLimit: 0,
+    updatedAt: Date.now(),
+    updatedBy: adminEmail,
+  };
+
+  const unpaidTargets = users.filter(
+    (u) =>
+      u &&
+      !isAdminAccount(u) &&
+      u.subscription?.status !== 'paid' &&
+      u.subscription?.status !== 'revoked'
+  );
+
+  let updatedCount = 0;
+  const chunkSize = 25;
+  for (let i = 0; i < unpaidTargets.length; i += chunkSize) {
+    const chunk = unpaidTargets.slice(i, i + chunkSize);
+    await Promise.all(
+      chunk.map(async (target) => {
+        try {
+          await setDoc(
+            doc(db, 'users', target.id),
+            { subscription: JSON.parse(JSON.stringify(trialSub)) },
+            { merge: true }
+          );
+          patchCachedUser(target.id, { subscription: trialSub });
+          updatedCount++;
+        } catch (_) {}
+      })
+    );
+  }
+
+  return { updatedCount, trialSubscription: trialSub };
+};
+

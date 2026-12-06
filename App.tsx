@@ -29,7 +29,7 @@ import { NewsAnnouncements } from './components/NewsAnnouncements';
 import { WhatsAppButton } from './components/WhatsAppButton';
 import { ThemeProvider } from './context/ThemeContext';
 import { LOCAL_STORAGE_SESSION_KEY } from './constants';
-import { evaluateUserAccess, UserAccessEvaluation } from './services/subscriptionService';
+import { evaluateUserAccess, syncTrialRolloutAnchor, UserAccessEvaluation } from './services/subscriptionService';
 
 const App: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
@@ -218,6 +218,7 @@ const App: React.FC = () => {
       return { user: currentUser, evaluation: evaluateUserAccess(currentUser) };
     }
     try {
+      await syncTrialRolloutAnchor();
       const fresh = await refreshUserProfile(currentUser.id);
       const merged: User = fresh ? { ...currentUser, ...fresh, id: currentUser.id } : currentUser;
       if (fresh) {

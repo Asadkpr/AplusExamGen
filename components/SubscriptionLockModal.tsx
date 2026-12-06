@@ -80,18 +80,29 @@ export const SubscriptionLockModal: React.FC<SubscriptionLockModalProps> = ({
                 {evaluation.planLabel}
               </p>
               <h2 className="text-lg font-extrabold text-[#0F172A] leading-snug mt-0.5">
-                {evaluation.blockTitle || 'Paid Subscription Required'}
+                {evaluation.blockTitle || 'Please Purchase a Paid Plan First to Generate Papers'}
               </h2>
             </div>
           </div>
 
-          <p className="text-xs sm:text-sm text-[#475569] leading-relaxed mt-3">
-            {evaluation.blockMessage}
+          <p className="text-xs sm:text-sm text-[#334155] font-medium leading-relaxed mt-3">
+            {evaluation.blockMessage ||
+              'Please purchase a Paid Plan first, then generate papers. Contact Admin on WhatsApp to activate your paid subscription.'}
           </p>
         </div>
 
         {/* Body */}
         <div className="p-6 space-y-5">
+          {!isLimitReached && (
+            <div className="bg-red-50/80 border border-red-200 rounded-xl px-4 py-3 text-xs text-red-900 leading-relaxed">
+              <strong className="font-bold block text-red-800 mb-0.5">
+                Paid Subscription Plan Required
+              </strong>
+              Your account is active and you can open the application anytime, but you must activate a{' '}
+              <strong>Paid Plan</strong> first before you can generate new papers.
+            </div>
+          )}
+
           {/* Current Account & Quota Summary */}
           <div className="grid grid-cols-3 gap-2.5">
             <div className="bg-[#FBF9F5] border border-[#EFECE6] rounded-xl p-3">
