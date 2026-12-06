@@ -32,6 +32,7 @@ interface PrintablePaperProps {
   watermarkOpacity?: number;
   papersPerSheet?: 1 | 2;
   isPaidUser?: boolean;
+  showQuestionBorder?: boolean;
 }
 
 declare global {
@@ -118,7 +119,8 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
   bubbleSheetPosition = 'above_mcq',
   watermarkOpacity,
   papersPerSheet = 1,
-  isPaidUser = false
+  isPaidUser = false,
+  showQuestionBorder = true
 }) => {
   const sections = useMemo(() => {
     if (is9thEnglishClass(classLevel, subject)) {
@@ -462,7 +464,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
       clearTimeout(t2);
       window.removeEventListener('resize', calculatePagination);
     };
-  }, [questions, sections, baseFontSize, lineSpacing, medium, showAnswerKey, headerStyle, pageBreakAfterMCQ, bubbleSheetPosition, classLevel, subject, timeAllowed, objectiveTime, subjectiveTime, paperCode, isTwoPerSheet, measureWatermarkAnchors]);
+  }, [questions, sections, baseFontSize, lineSpacing, medium, showAnswerKey, headerStyle, pageBreakAfterMCQ, bubbleSheetPosition, showQuestionBorder, classLevel, subject, timeAllowed, objectiveTime, subjectiveTime, paperCode, isTwoPerSheet, measureWatermarkAnchors]);
 
   useEffect(() => {
     const t = setTimeout(measureWatermarkAnchors, 25);
@@ -540,8 +542,10 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
   const cleanText = (val?: string) => (val || '').replace(/\r\n/g, '\n').replace(/\n{2,}/g, '\n').trim();
 
   const renderQuestionText = (q: Question, counter?: any, textOverride?: string, urduOverride?: string, hideCounter: boolean = false, centerAlign: boolean = false) => {
-    const mainText = cleanText(textOverride || q.text || q.textUrdu || '');
-    const urduText = cleanText(urduOverride || q.textUrdu || q.text || '');
+    const rawEngText = cleanText(textOverride || q.text || '');
+    const rawUrduText = cleanText(urduOverride || q.textUrdu || '');
+    const mainText = rawEngText || rawUrduText;
+    const urduText = rawUrduText || rawEngText;
     
     const isDualCounter = counter && typeof counter === 'object' && 'eng' in counter && 'urdu' in counter;
     const cEng = isDualCounter ? counter.eng : counter;
@@ -566,8 +570,12 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
       counterClass += " self-baseline";
     }
 
-    // Forced Urdu detection for single medium papers
-    if (medium === 'Urdu' || (medium === 'English' && isUrduText(mainText))) {
+    // Forced Urdu detection for single medium papers (or Both medium when only Urdu question text exists)
+    if (
+      medium === 'Urdu' ||
+      (medium === 'English' && isUrduText(mainText)) ||
+      (medium === 'Both' && (!rawEngText || rawEngText === rawUrduText) && isUrduText(urduText))
+    ) {
       const displayContent = medium === 'Urdu' ? urduText : mainText;
       const counterHasUrdu = typeof cUrdu === 'string' && isUrduText(cUrdu);
       return (
@@ -590,23 +598,21 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
       );
     }
     
-    if (medium === 'Both') {
+    if (medium === 'Both' && rawEngText && rawUrduText && rawEngText !== rawUrduText) {
       return (
         <div className="grid grid-cols-2 gap-3 w-full items-start" dir="ltr">
           <div className={containerClass} style={{ fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}>
             {!hideCounter && <span className={counterClass} style={{ lineHeight: dynamicLineHeight }}>{cEng}{suffixEng}</span>}
-            <span className="text-black whitespace-pre-wrap block flex-1 min-w-0" style={{ lineHeight: dynamicLineHeight }}>{renderFormattedText(mainText)}</span>
+            <span className="text-black whitespace-pre-wrap block flex-1 min-w-0" style={{ lineHeight: dynamicLineHeight }}>{renderFormattedText(rawEngText)}</span>
           </div>
-          {urduText && (
-            <div 
-              className={containerClass.replace('flex-row justify-center', 'justify-start')} 
-              style={{ fontFamily: urduFontStack, lineHeight: dynamicUrduLineHeight }} 
-              dir="rtl"
-            >
-              {!hideCounter && <span className={counterClass} dir="ltr" style={{ fontFamily: englishFontStack, lineHeight: dynamicUrduLineHeight, unicodeBidi: 'isolate' }}>{cUrdu}{suffixUrdu}</span>}
-              <span className="text-black whitespace-pre-wrap block flex-1 min-w-0" style={{ fontFamily: urduFontStack, lineHeight: dynamicUrduLineHeight }}>{renderFormattedText(urduText)}</span>
-            </div>
-          )}
+          <div 
+            className={containerClass.replace('flex-row justify-center', 'justify-start')} 
+            style={{ fontFamily: urduFontStack, lineHeight: dynamicUrduLineHeight }} 
+            dir="rtl"
+          >
+            {!hideCounter && <span className={counterClass} dir="ltr" style={{ fontFamily: englishFontStack, lineHeight: dynamicUrduLineHeight, unicodeBidi: 'isolate' }}>{cUrdu}{suffixUrdu}</span>}
+            <span className="text-black whitespace-pre-wrap block flex-1 min-w-0" style={{ fontFamily: urduFontStack, lineHeight: dynamicUrduLineHeight }}>{renderFormattedText(rawUrduText)}</span>
+          </div>
         </div>
       );
     }
@@ -625,12 +631,28 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
     );
   };
 
-  const renderOptionContent = (q: Question, oIdx: number) => {
-    const optEng = cleanText((q.options && q.options[oIdx]) ? q.options[oIdx] : (q.optionsUrdu ? q.optionsUrdu[oIdx] : ''));
-    const optUrdu = cleanText((q.optionsUrdu && q.optionsUrdu[oIdx]) ? q.optionsUrdu[oIdx] : (q.options ? q.options[oIdx] : ''));
+  const getNonEmptyOptions = (arr?: string[]): string[] =>
+    Array.isArray(arr) ? arr.map(o => cleanText(o || '')).filter(o => o.length > 0) : [];
 
-    if (medium === 'Urdu' || (medium === 'English' && isUrduText(optEng))) {
-      const display = medium === 'Urdu' ? (optUrdu || optEng) : optEng;
+  const getActiveOptionsForQuestion = (q: Question): string[] => {
+    const engOpts = getNonEmptyOptions(q.options);
+    const urduOpts = getNonEmptyOptions(q.optionsUrdu);
+    if (medium === 'Urdu') {
+      return urduOpts.length > 0 ? urduOpts : engOpts;
+    }
+    if (medium === 'English') {
+      return engOpts.length > 0 ? engOpts : urduOpts;
+    }
+    // medium === 'Both'
+    return engOpts.length >= urduOpts.length ? (engOpts.length > 0 ? engOpts : urduOpts) : urduOpts;
+  };
+
+  const renderOptionContent = (q: Question, oIdx: number) => {
+    const rawEng = cleanText(q.options?.[oIdx] || '');
+    const rawUrdu = cleanText(q.optionsUrdu?.[oIdx] || '');
+
+    if (medium === 'Urdu') {
+      const display = rawUrdu || rawEng;
       const hasUrdu = isUrduText(display);
       return (
         <span
@@ -647,29 +669,71 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
       );
     }
 
-    if (medium === 'Both') {
-      const hasUrduOpt = isUrduText(optUrdu);
+    if (medium === 'English') {
+      const display = rawEng || rawUrdu;
+      const hasUrdu = isUrduText(display);
+      return (
+        <span
+          style={{
+            fontFamily: hasUrdu ? urduFontStack : englishFontStack,
+            lineHeight: hasUrdu ? dynamicUrduLineHeight : dynamicLineHeight,
+            unicodeBidi: 'isolate'
+          }}
+          dir={hasUrdu ? 'rtl' : 'ltr'}
+          className={`text-black inline-block ${hasUrdu ? 'text-right' : 'text-left'} whitespace-pre-wrap`}
+        >
+          {renderFormattedText(display)}
+        </span>
+      );
+    }
+
+    // medium === 'Both'
+    if (rawEng && rawUrdu && rawEng !== rawUrdu) {
+      const hasUrduOpt = isUrduText(rawUrdu);
+      const hasUrduInEng = isUrduText(rawEng);
       return (
         <div className="inline-flex items-baseline gap-6" dir="ltr">
-          <span className="text-left text-black whitespace-pre-wrap inline-block" style={{ fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}>{renderFormattedText(optEng)}</span>
-          {optUrdu && (
-            <span
-              className="text-right text-[0.9em] text-black whitespace-pre-wrap inline-block"
-              style={{
-                fontFamily: hasUrduOpt ? urduFontStack : englishFontStack,
-                lineHeight: hasUrduOpt ? dynamicUrduLineHeight : dynamicLineHeight,
-                unicodeBidi: 'isolate'
-              }}
-              dir={hasUrduOpt ? 'rtl' : 'ltr'}
-            >
-              {renderFormattedText(optUrdu)}
-            </span>
-          )}
+          <span
+            className="text-left text-black whitespace-pre-wrap inline-block"
+            style={{
+              fontFamily: hasUrduInEng ? urduFontStack : englishFontStack,
+              lineHeight: hasUrduInEng ? dynamicUrduLineHeight : dynamicLineHeight,
+              unicodeBidi: 'isolate'
+            }}
+            dir={hasUrduInEng ? 'rtl' : 'ltr'}
+          >
+            {renderFormattedText(rawEng)}
+          </span>
+          <span
+            className="text-right text-[0.9em] text-black whitespace-pre-wrap inline-block"
+            style={{
+              fontFamily: hasUrduOpt ? urduFontStack : englishFontStack,
+              lineHeight: hasUrduOpt ? dynamicUrduLineHeight : dynamicLineHeight,
+              unicodeBidi: 'isolate'
+            }}
+            dir={hasUrduOpt ? 'rtl' : 'ltr'}
+          >
+            {renderFormattedText(rawUrdu)}
+          </span>
         </div>
       );
     }
 
-    return <span className="text-black whitespace-pre-wrap inline-block" style={{ fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}>{renderFormattedText(optEng)}</span>;
+    const singleDisplay = rawEng || rawUrdu;
+    const singleHasUrdu = isUrduText(singleDisplay);
+    return (
+      <span
+        style={{
+          fontFamily: singleHasUrdu ? urduFontStack : englishFontStack,
+          lineHeight: singleHasUrdu ? dynamicUrduLineHeight : dynamicLineHeight,
+          unicodeBidi: 'isolate'
+        }}
+        dir={singleHasUrdu ? 'rtl' : 'ltr'}
+        className={`text-black inline-block ${singleHasUrdu ? 'text-right' : 'text-left'} whitespace-pre-wrap`}
+      >
+        {renderFormattedText(singleDisplay)}
+      </span>
+    );
   };
 
   // Helper to generate marks calculation string
@@ -1349,17 +1413,20 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
     );
   };
 
-  const renderFooterBox = (idPrefix: string = '') => (
-    <div data-block-id={`${idPrefix}paper-footer-block`} className="pt-1 border-t border-gray-200 mt-2 z-10 relative" dir="ltr">
-      <div className="flex justify-between text-[6px] text-gray-400 uppercase font-bold mb-0.5">
-        <span>Aplus ExamGen • v1.0.3</span>
-        <span>By: Nauman Ali</span>
+  const renderFooterBox = (idPrefix: string = '') => {
+    if (isPaidUser) return null;
+    return (
+      <div data-block-id={`${idPrefix}paper-footer-block`} className="pt-1 border-t border-gray-200 mt-2 z-10 relative" dir="ltr">
+        <div className="flex justify-between text-[6px] text-gray-400 uppercase font-bold mb-0.5">
+          <span>Aplus ExamGen • v1.0.3</span>
+          <span>By: Nauman Ali</span>
+        </div>
+        <div className="text-center text-[8px] text-gray-500 font-medium">
+          Generated by <a href="https://aplusexamgen.netlify.app" target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline decoration-blue-600/30">https://aplusexamgen.netlify.app</a>
+        </div>
       </div>
-      <div className="text-center text-[8px] text-gray-500 font-medium">
-        Generated by <a href="https://aplusexamgen.netlify.app" target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline decoration-blue-600/30">https://aplusexamgen.netlify.app</a>
-      </div>
-    </div>
-  );
+    );
+  };
 
   const renderPaperCopy = (copyIndex: number) => {
     const idPrefix = copyIndex === 0 ? '' : `copy${copyIndex + 1}-`;
@@ -1414,7 +1481,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
               const isGridSection = isIdioms || isSentences || isVoice;
               
               // 🔹 Detect if primary section content is Urdu (for single-medium English/Urdu papers)
-              const containsUrdu = sectionQuestions.some(q => isUrduText(q.text));
+              const containsUrdu = sectionQuestions.some(q => isUrduText(q.text || q.textUrdu || ''));
               const gridDir = (medium === 'Urdu' || (medium === 'English' && containsUrdu)) ? 'rtl' : 'ltr';
 
               const gridCols = isIdioms ? 'grid-cols-4' : ((isSentences || isVoice) ? 'grid-cols-3' : ''); 
@@ -1440,7 +1507,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
 
               const isObjectiveSection =
                 section.type.toUpperCase() === 'MCQ' ||
-                sectionQuestions.some(q => (q.options && q.options.length > 0) || (q.optionsUrdu && q.optionsUrdu.length > 0));
+                sectionQuestions.some(q => getNonEmptyOptions(q.options).length > 0 || getNonEmptyOptions(q.optionsUrdu).length > 0);
 
               if (isObjectiveSection) {
                 if (section.subParts && section.subParts.length > 0) {
@@ -1458,7 +1525,12 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                       const qBlockId = `${idPrefix}mcq-${idx}-${pIdx}-${q.id}-${runningMCQCounter}`;
                       const qBreak = isFirstInSec ? undefined : pageBreakMap[qBlockId];
                       const isLastInPart = pqIdx === partQuestions.length - 1;
-                      const activeOptions = (q.options && q.options.length > 0) ? q.options : (q.optionsUrdu || []);
+                      const activeOptions = getActiveOptionsForQuestion(q);
+                      const hasEngOpts = getNonEmptyOptions(q.options).length > 0;
+                      const hasUrduOpts = getNonEmptyOptions(q.optionsUrdu).length > 0;
+                      const isDualRow = medium === 'Both' && hasEngOpts && hasUrduOpts;
+                      const qOptDir: 'rtl' | 'ltr' =
+                        medium === 'Urdu' || (!hasEngOpts && hasUrduOpts) ? 'rtl' : 'ltr';
                       const hasLongOption = activeOptions.some((opt, oIdx) => {
                         const engLen = cleanText(q.options?.[oIdx] || opt).length;
                         const urdLen = cleanText(q.optionsUrdu?.[oIdx] || opt).length;
@@ -1497,10 +1569,10 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                             )}
                             <div className="font-semibold w-full text-black">{renderQuestionText(q, runningMCQCounter)}</div>
                             <div
-                              className={`${medium === 'Both' ? `grid ${styles.optionGrid}` : singleMediumLayoutClass} ${
-                                baseDir === 'rtl' ? 'pr-4' : 'pl-4'
+                              className={`${isDualRow ? `grid ${styles.optionGrid}` : singleMediumLayoutClass} ${
+                                qOptDir === 'rtl' ? 'pr-4' : 'pl-4'
                               } mt-0.5`}
-                              dir={baseDir}
+                              dir={qOptDir}
                             >
                               {activeOptions.map((_, oIdx) => (
                                 <div key={oIdx} style={{ fontSize: styles.optionText }} className="inline-flex items-baseline gap-1.5">
@@ -1527,7 +1599,12 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                     const qBlockId = `${idPrefix}mcq-${idx}-${q.id}-${runningMCQCounter}`;
                     const qBreak = isFirstInSec ? undefined : pageBreakMap[qBlockId];
                     const isLastMCQ = mqIdx === sectionQuestions.length - 1;
-                    const activeOptions = (q.options && q.options.length > 0) ? q.options : (q.optionsUrdu || []);
+                    const activeOptions = getActiveOptionsForQuestion(q);
+                    const hasEngOpts = getNonEmptyOptions(q.options).length > 0;
+                    const hasUrduOpts = getNonEmptyOptions(q.optionsUrdu).length > 0;
+                    const isDualRow = medium === 'Both' && hasEngOpts && hasUrduOpts;
+                    const qOptDir: 'rtl' | 'ltr' =
+                      medium === 'Urdu' || (!hasEngOpts && hasUrduOpts) ? 'rtl' : 'ltr';
                     const hasLongOption = activeOptions.some((opt, oIdx) => {
                       const engLen = cleanText(q.options?.[oIdx] || opt).length;
                       const urdLen = cleanText(q.optionsUrdu?.[oIdx] || opt).length;
@@ -1555,10 +1632,10 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                         >
                           <div className="font-semibold w-full text-black">{renderQuestionText(q, runningMCQCounter)}</div>
                           <div
-                            className={`${medium === 'Both' ? `grid ${styles.optionGrid}` : singleMediumLayoutClass} ${
-                              baseDir === 'rtl' ? 'pr-4' : 'pl-4'
+                            className={`${isDualRow ? `grid ${styles.optionGrid}` : singleMediumLayoutClass} ${
+                              qOptDir === 'rtl' ? 'pr-4' : 'pl-4'
                             } mt-0.5`}
-                            dir={baseDir}
+                            dir={qOptDir}
                           >
                             {activeOptions.map((_, oIdx) => (
                               <div key={oIdx} style={{ fontSize: styles.optionText }} className="inline-flex items-baseline gap-1.5">
@@ -1810,11 +1887,11 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                     {bubbleSheetPosition === 'above_mcq' && section.id === firstMCQSectionId && renderBubbleSheet(`${idPrefix}mcq-bubble-sheet-above`)}
 
                     {/* First page chunk of this section */}
-                    <div className="border-[1.5px] border-black px-2 py-1 rounded-sm">
+                    <div className={showQuestionBorder ? 'border-[1.5px] border-black px-2 py-1 rounded-sm' : 'px-0.5 py-0.5'}>
                       {!section.hideMainHeading && Boolean(section.title?.trim() || section.titleUrdu?.trim()) && (
                         <div
                           style={{ fontSize: customTitleSize, lineHeight: '1.45' }}
-                          className="font-bold mb-1 border-b-[1.5px] border-black pt-0.5 pb-1 text-black"
+                          className={`font-bold mb-1 ${showQuestionBorder ? 'border-b-[1.5px] border-black pb-1' : 'pb-0.5'} pt-0.5 text-black`}
                         >
                           {medium === 'Both' && section.titleUrdu ? (
                             <div className="flex flex-col w-full">
@@ -1887,7 +1964,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                                 {renderPaperHeader(isObjectiveSection ? 'objective' : 'subjective')}
                               </div>
                             )}
-                            <div className="border-[1.5px] border-black px-2 py-1 rounded-sm">
+                            <div className={showQuestionBorder ? 'border-[1.5px] border-black px-2 py-1 rounded-sm' : 'px-0.5 py-0.5'}>
                               <div className={questionsWrapperClass} style={questionsWrapperStyle} dir={questionsWrapperDir}>
                                 {chunk.map(it => it.node)}
                               </div>
@@ -1978,7 +2055,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
         const isVoice = section.type === 'Voice';
         const isGridSection = isIdioms || isSentences || isVoice;
 
-        const containsUrdu = sectionQuestions.some(q => isUrduText(q.text));
+        const containsUrdu = sectionQuestions.some(q => isUrduText(q.text || q.textUrdu || ''));
         const gridDir = (medium === 'Urdu' || (medium === 'English' && containsUrdu)) ? 'rtl' : 'ltr';
         const gridCols = isIdioms ? 'grid-cols-4' : ((isSentences || isVoice) ? 'grid-cols-3' : '');
         const skipNumbering =
@@ -2000,7 +2077,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
 
         const isObjectiveSection =
           section.type.toUpperCase() === 'MCQ' ||
-          sectionQuestions.some(q => (q.options && q.options.length > 0) || (q.optionsUrdu && q.optionsUrdu.length > 0));
+          sectionQuestions.some(q => getNonEmptyOptions(q.options).length > 0 || getNonEmptyOptions(q.optionsUrdu).length > 0);
 
         if (isObjectiveSection) {
           if (section.subParts && section.subParts.length > 0) {
@@ -2018,7 +2095,12 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                 const qBlockId = `mcq-${idx}-${pIdx}-${q.id}-${runningMCQCounter}`;
                 const qBreak = isFirstInSec ? undefined : pageBreakMap[qBlockId];
                 const isLastInPart = pqIdx === partQuestions.length - 1;
-                const activeOptions = (q.options && q.options.length > 0) ? q.options : (q.optionsUrdu || []);
+                const activeOptions = getActiveOptionsForQuestion(q);
+                const hasEngOpts = getNonEmptyOptions(q.options).length > 0;
+                const hasUrduOpts = getNonEmptyOptions(q.optionsUrdu).length > 0;
+                const isDualRow = medium === 'Both' && hasEngOpts && hasUrduOpts;
+                const qOptDir: 'rtl' | 'ltr' =
+                  medium === 'Urdu' || (!hasEngOpts && hasUrduOpts) ? 'rtl' : 'ltr';
                 const hasLongOption = activeOptions.some((opt, oIdx) => {
                   const engLen = cleanText(q.options?.[oIdx] || opt).length;
                   const urdLen = cleanText(q.optionsUrdu?.[oIdx] || opt).length;
@@ -2055,10 +2137,10 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                       )}
                       <div className="font-semibold w-full text-black">{renderQuestionText(q, runningMCQCounter)}</div>
                       <div
-                        className={`${medium === 'Both' ? `grid ${styles.optionGrid}` : singleMediumLayoutClass} ${
-                          baseDir === 'rtl' ? 'pr-4' : 'pl-4'
+                        className={`${isDualRow ? `grid ${styles.optionGrid}` : singleMediumLayoutClass} ${
+                          qOptDir === 'rtl' ? 'pr-4' : 'pl-4'
                         } mt-0.5`}
-                        dir={baseDir}
+                        dir={qOptDir}
                       >
                         {activeOptions.map((_, oIdx) => (
                           <div key={oIdx} style={{ fontSize: styles.optionText }} className="inline-flex items-baseline gap-1.5">
@@ -2081,7 +2163,12 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
               const qBlockId = `mcq-${idx}-${q.id}-${runningMCQCounter}`;
               const qBreak = isFirstInSec ? undefined : pageBreakMap[qBlockId];
               const isLastMCQ = qIdx === sectionQuestions.length - 1;
-              const activeOptions = (q.options && q.options.length > 0) ? q.options : (q.optionsUrdu || []);
+              const activeOptions = getActiveOptionsForQuestion(q);
+              const hasEngOpts = getNonEmptyOptions(q.options).length > 0;
+              const hasUrduOpts = getNonEmptyOptions(q.optionsUrdu).length > 0;
+              const isDualRow = medium === 'Both' && hasEngOpts && hasUrduOpts;
+              const qOptDir: 'rtl' | 'ltr' =
+                medium === 'Urdu' || (!hasEngOpts && hasUrduOpts) ? 'rtl' : 'ltr';
               const hasLongOption = activeOptions.some((opt, oIdx) => {
                 const engLen = cleanText(q.options?.[oIdx] || opt).length;
                 const urdLen = cleanText(q.optionsUrdu?.[oIdx] || opt).length;
@@ -2107,10 +2194,10 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                   >
                     <div className="font-semibold w-full text-black">{renderQuestionText(q, runningMCQCounter)}</div>
                     <div
-                      className={`${medium === 'Both' ? `grid ${styles.optionGrid}` : singleMediumLayoutClass} ${
-                        baseDir === 'rtl' ? 'pr-4' : 'pl-4'
+                      className={`${isDualRow ? `grid ${styles.optionGrid}` : singleMediumLayoutClass} ${
+                        qOptDir === 'rtl' ? 'pr-4' : 'pl-4'
                       } mt-0.5`}
-                      dir={baseDir}
+                      dir={qOptDir}
                     >
                       {activeOptions.map((_, oIdx) => (
                         <div key={oIdx} style={{ fontSize: styles.optionText }} className="inline-flex items-baseline gap-1.5">
@@ -2314,11 +2401,11 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                 {medium === 'Both' && translateHeadingToUrdu(actualHeading) ? `/ ${translateHeadingToUrdu(actualHeading)}` : ''} )
               </div>
             )}
-            <div className="border-[1.5px] border-black px-2 py-1 rounded-sm">
+            <div className={showQuestionBorder ? 'border-[1.5px] border-black px-2 py-1 rounded-sm' : 'px-0.5 py-0.5'}>
               {!section.hideMainHeading && Boolean(section.title?.trim() || section.titleUrdu?.trim()) && (
                 <div
                   style={{ fontSize: customTitleSize, lineHeight: '1.45' }}
-                  className="font-bold mb-1 border-b-[1.5px] border-black pt-0.5 pb-1 text-black"
+                  className={`font-bold mb-1 ${showQuestionBorder ? 'border-b-[1.5px] border-black pb-1' : 'pb-0.5'} pt-0.5 text-black`}
                 >
                   {medium === 'Both' && section.titleUrdu ? (
                     <div className="flex flex-col w-full">
@@ -2377,7 +2464,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
             <div
               key={`${secIdKey}-chunk-${chunkIdx + 1}`}
               style={{ marginBottom: idx < sections.length - 1 && isFinalChunk ? sectionMarginBottom : '0px' }}
-              className="border-[1.5px] border-black px-2 py-1 rounded-sm"
+              className={showQuestionBorder ? 'border-[1.5px] border-black px-2 py-1 rounded-sm' : 'px-0.5 py-0.5'}
             >
               <div className={questionsWrapperClass} style={questionsWrapperStyle} dir={questionsWrapperDir}>
                 {chunk.map(it => it.node)}
@@ -2416,8 +2503,10 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
       pushToCurrent(<div key="two-up-answer-key">{answerKeyBox}</div>);
     }
 
-    ensurePageForBreak(pageBreakMap['paper-footer-block']);
-    pushToCurrent(<div key="two-up-footer">{renderFooterBox('')}</div>);
+    if (!isPaidUser) {
+      ensurePageForBreak(pageBreakMap['paper-footer-block']);
+      pushToCurrent(<div key="two-up-footer">{renderFooterBox('')}</div>);
+    }
 
     return pages;
   };

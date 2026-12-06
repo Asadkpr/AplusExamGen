@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { ViewState, User, PaperPattern, SavedPaper } from './types';
-import { subscribeToAuth, logoutUser, refreshUserProfile, resetUserCache } from './services/authService';
+import { subscribeToAuth, logoutUser, refreshUserProfile, resetUserCache, safeSaveSessionUser } from './services/authService';
 import { resetPaperCache } from './services/paperService';
 import { resetPatternCache } from './services/patternService';
 import { resetAnnouncementCache } from './services/announcementService';
@@ -92,7 +92,7 @@ const App: React.FC = () => {
              const refreshedUser = await refreshUserProfile(user.id);
              if (refreshedUser && refreshedUser.instituteProfile) {
                 user = refreshedUser; // Upgrade the user object
-                localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(user));
+                safeSaveSessionUser(user);
              }
            } catch(e) { 
              console.error("Deep fetch failed", e); 
@@ -142,7 +142,7 @@ const App: React.FC = () => {
         if (!active || !fresh) return;
         const merged: User = { ...currentUser, ...fresh, id: currentUser.id };
         setCurrentUser(merged);
-        localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(merged));
+        safeSaveSessionUser(merged);
       })
       .catch(() => {});
     return () => { active = false; };
@@ -183,7 +183,7 @@ const App: React.FC = () => {
          const fresh = await refreshUserProfile(user.id);
          if (fresh && fresh.instituteProfile) {
             user = fresh;
-            localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(user));
+            safeSaveSessionUser(user);
          }
        } catch(e) { /* ignore */ }
     }
@@ -198,7 +198,7 @@ const App: React.FC = () => {
 
   const handleProfileSetupSuccess = (updatedUser: User) => {
     setCurrentUser(updatedUser);
-    localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(updatedUser));
+    safeSaveSessionUser(updatedUser);
     setCurrentView('DASHBOARD');
   };
 
@@ -209,7 +209,7 @@ const App: React.FC = () => {
 
   const handleUserUpdated = (updated: User) => {
     setCurrentUser(updated);
-    localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(updated));
+    safeSaveSessionUser(updated);
   };
 
   const refreshLiveUserAccess = async (): Promise<{ user: User; evaluation: UserAccessEvaluation } | null> => {

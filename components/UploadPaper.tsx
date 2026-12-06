@@ -400,6 +400,12 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
        ];
     } else if (isMathOrStats) {
        rows = getMathStatsTableSampleRows();
+    } else if (isUrduPaper) {
+       rows = [
+         ["حمد و نعت", "MCQ", "", "قرآن مجید میں کل کتنی سورتیں ہیں؟", "", "", "", "", "112", "113", "114", "115", "C", "1"],
+         ["عقائد و عبادات", "SHORT", "", "توحید سے کیا مراد ہے؟", "", "", "", "", "", "", "", "", "", "2"],
+         ["سیرت طیبہ", "LONG", "", "فتح مکہ کے واقعہ پر تفصیلی نوٹ لکھیں۔", "", "", "", "", "", "", "", "", "", "5"]
+       ];
     } else {
        rows = [
          ["Atomic Structure", "MCQ", "Who discovered the :electron:?", "الیکٹران کس نے دریافت کیا؟", "J.J. Thomson", "Rutherford", "Bohr", "Dalton", "جے جے ثامسن", "ردرفورڈ", "بوہر", "ڈالٹن", "A", "1"],
@@ -500,10 +506,17 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
       const badIds = new Set<string>();
 
       let startIndex = 0;
+      let is14ColSheet = false;
       if (allRows.length > 0) {
         const firstRowJoined = allRows[0].join(' ').toLowerCase();
         if (firstRowJoined.includes('subtopic') || firstRowJoined.includes('type') || firstRowJoined.includes('question')) {
           startIndex = 1;
+          if (allRows[0].length >= 11 || firstRowJoined.includes('opta(urdu)') || firstRowJoined.includes('urdu)')) {
+            is14ColSheet = true;
+          }
+        }
+        if (!is14ColSheet && allRows.some(r => Array.isArray(r) && r.length >= 11)) {
+          is14ColSheet = true;
         }
       }
 
@@ -621,19 +634,38 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
              textEng = textEng.replace(/\//g, '\n');
           }
           
-          const optionsEng = [cleanCols[4], cleanCols[5], cleanCols[6], cleanCols[7]]
-            .filter(o => o !== undefined && o !== '')
-            .map(o => processValue(o));
+          let optionsEng = [cleanCols[4], cleanCols[5], cleanCols[6], cleanCols[7]]
+            .map(o => processValue(o || ''))
+            .filter(o => o !== '');
 
           let optionsUrdu: string[] | undefined = undefined;
           let correctAnswerIndex = 8;
           let marksIndex = 9;
-          if (cleanCols.length >= 12) {
-            optionsUrdu = [cleanCols[8], cleanCols[9], cleanCols[10], cleanCols[11]]
-              .filter(o => o !== undefined && o !== '')
-              .map(o => processValue(o));
+
+          const candidateUrduCols = [cleanCols[8], cleanCols[9], cleanCols[10], cleanCols[11]]
+            .map(o => processValue(o || ''))
+            .filter(o => o !== '');
+
+          if (is14ColSheet || cleanCols.length >= 11 || (optionsEng.length === 0 && candidateUrduCols.length >= 2)) {
+            optionsUrdu = candidateUrduCols;
             correctAnswerIndex = 12;
             marksIndex = 13;
+          }
+
+          // If only columns 4..7 were filled for an Urdu-only question (or with Urdu script options while Urdu option columns 8..11 were left blank),
+          // treat them as Urdu options so Urdu/Islamiat/Arabic uploads never require English options.
+          if ((!optionsUrdu || optionsUrdu.length === 0) && optionsEng.length > 0) {
+            if ((!textEng && Boolean(textUrdu)) || (isUrduPaper && optionsEng.every(opt => isUrduText(opt)))) {
+              optionsUrdu = optionsEng;
+              optionsEng = [];
+            }
+          }
+
+          // If an Urdu-only question (no English question text) had the exact same Urdu options duplicated into both Eng and Urdu columns, keep only optionsUrdu.
+          if (!textEng && Boolean(textUrdu) && optionsUrdu && optionsUrdu.length > 0 && optionsEng.length > 0) {
+            if (optionsEng.join('|') === optionsUrdu.join('|')) {
+              optionsEng = [];
+            }
           }
           const isObjective =
             type === 'MCQ' ||
@@ -1242,13 +1274,13 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
                                             )}
                                             <span className={`text-[9px] text-[#475569] font-semibold ml-auto italic ${isUrduPaper ? 'font-urdu' : ''}`}>{renderFormattedTextPreview(q.subtopic || '')}</span>
                                           </div>
-                                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                            <div className="text-[12px] text-[#0F172A] font-medium leading-relaxed overflow-x-auto">{renderFormattedTextPreview(q.text)}</div>
+                                          <div className={`grid grid-cols-1 ${q.text && q.textUrdu ? 'md:grid-cols-2' : ''} gap-4`}>
+                                            {q.text && <div className="text-[12px] text-[#0F172A] font-medium leading-relaxed overflow-x-auto">{renderFormattedTextPreview(q.text)}</div>}
                                             {q.textUrdu && <div className="text-[13px] text-right text-[#0F172A] leading-relaxed font-urdu overflow-x-auto" dir="rtl">{renderFormattedTextPreview(q.textUrdu)}</div>}
                                           </div>
                                           
                                           {((q.options && q.options.length > 0) || (q.optionsUrdu && q.optionsUrdu.length > 0)) && (
-                                            <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 border-t border-gray-700 pt-3">
+                                            <div className={`mt-2 grid ${q.options && q.options.length > 0 && q.optionsUrdu && q.optionsUrdu.length > 0 ? 'grid-cols-2' : 'grid-cols-1'} gap-x-4 gap-y-2 border-t border-gray-700 pt-3`}>
                                               {q.options && q.options.length > 0 && (
                                                 <div className="space-y-1.5">
                                                   {q.options.map((opt, oIdx) => (

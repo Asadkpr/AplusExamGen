@@ -286,6 +286,12 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
     setIsSaving(true);
     
     const cleanedType = String(editForm.type || 'MCQ').trim() || 'MCQ';
+    const cleanedOptionsEng = Array.isArray(editForm.options)
+      ? editForm.options.map(o => (o || '').trim()).filter(Boolean)
+      : [];
+    const cleanedOptionsUrdu = Array.isArray(editForm.optionsUrdu)
+      ? editForm.optionsUrdu.map(o => (o || '').trim()).filter(Boolean)
+      : [];
     const updatedQuestion: Question = {
         ...editingQuestion,
         text: editForm.text || '',
@@ -293,8 +299,8 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
         type: cleanedType as QuestionType,
         marks: editForm.marks || 1,
         subtopic: editForm.subtopic,
-        options: editForm.options,
-        optionsUrdu: editForm.optionsUrdu,
+        options: cleanedOptionsEng.length > 0 ? cleanedOptionsEng : undefined,
+        optionsUrdu: cleanedOptionsUrdu.length > 0 ? cleanedOptionsUrdu : undefined,
         correctAnswer: editForm.correctAnswer,
         id: editingQuestion.id,
         chapterId: editingQuestion.chapterId
@@ -514,19 +520,19 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
                                             {q.textUrdu && <p className="text-[13px] text-right text-[#0F172A] mt-3 font-urdu leading-loose whitespace-pre-wrap" dir="rtl">{renderFormattedText(q.textUrdu)}</p>}
 
                                             {hasOptionsBlock(q.type, q.options, q.optionsUrdu) && (
-                                              <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
-                                                 {q.options && (
+                                              <div className={`mt-4 grid grid-cols-1 ${(q.options && q.options.some(o => Boolean(o && o.trim()))) && (q.optionsUrdu && q.optionsUrdu.some(o => Boolean(o && o.trim()))) ? 'md:grid-cols-2' : ''} gap-3`}>
+                                                 {q.options && q.options.some(o => Boolean(o && o.trim())) && (
                                                    <div className="space-y-1.5">
-                                                      {q.options.map((opt, oIdx) => (
+                                                      {q.options.filter(o => Boolean(o && o.trim())).map((opt, oIdx) => (
                                                         <div key={oIdx} className={`px-2.5 py-1 rounded text-[12px] flex items-center gap-2 border ${q.correctAnswer === String.fromCharCode(65 + oIdx) ? 'bg-[#FBF6EE] text-[#94703C] font-bold border-[#C29B61]' : 'bg-slate-50 text-[#0F172A] border-slate-200'}`}>
                                                            <span className="font-black text-[#475569]">{String.fromCharCode(65 + oIdx)}.</span> {renderFormattedText(opt)}
                                                         </div>
                                                       ))}
                                                    </div>
                                                  )}
-                                                 {q.optionsUrdu && (
+                                                 {q.optionsUrdu && q.optionsUrdu.some(o => Boolean(o && o.trim())) && (
                                                    <div className="space-y-1.5">
-                                                      {q.optionsUrdu.map((opt, oIdx) => (
+                                                      {q.optionsUrdu.filter(o => Boolean(o && o.trim())).map((opt, oIdx) => (
                                                         <div key={oIdx} className={`px-2.5 py-1 rounded text-[13px] text-right font-urdu flex items-center justify-end gap-2 border ${q.correctAnswer === String.fromCharCode(65 + oIdx) ? 'bg-[#FBF6EE] text-[#94703C] font-bold border-[#C29B61]' : 'bg-slate-50 text-[#0F172A] border-slate-200'}`} dir="rtl">
                                                            <span className="font-black text-[#475569] text-xs">({String.fromCharCode(65 + oIdx)})</span> {renderFormattedText(opt)}
                                                         </div>

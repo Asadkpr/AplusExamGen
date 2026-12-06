@@ -47,6 +47,58 @@ const ADMIN_PASS_MAPPING = "admin0086"; // Firebase requires min 6 chars
 
 let isInternalAuthOperation = false;
 
+export const evictHeavyLocalStorageCaches = () => {
+  const heavyCacheKeys = [
+    'aplus_chapter_content_cache_v1',
+    'aplus_all_users_backup',
+    'aplus_active_users_3m_cache',
+    'aplus_saved_papers_v1',
+    'aplus_patterns_cache_v1',
+    'aplus_patterns_v1'
+  ];
+  for (const key of heavyCacheKeys) {
+    try {
+      localStorage.removeItem(key);
+    } catch (_) {}
+  }
+};
+
+// Proactively prune oversized bulk caches on module load so active user sessions always have room
+try {
+  const bulkKeys = ['aplus_all_users_backup', 'aplus_active_users_3m_cache', 'aplus_chapter_content_cache_v1', 'aplus_saved_papers_v1'];
+  for (const key of bulkKeys) {
+    const val = localStorage.getItem(key);
+    if (val && val.length > 300000) {
+      localStorage.removeItem(key);
+    }
+  }
+} catch (_) {}
+
+export const safeSaveSessionUser = (user: User) => {
+  if (!user) return;
+  try {
+    localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(user));
+  } catch (_) {
+    evictHeavyLocalStorageCaches();
+    try {
+      localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(user));
+    } catch (_) {
+      try {
+        const compactUser: User = { ...user };
+        if (compactUser.instituteProfile) {
+          const { logoUrl, watermarkLogoUrl, ...restProfile } = compactUser.instituteProfile as any;
+          compactUser.instituteProfile = {
+            ...restProfile,
+            ...(logoUrl && logoUrl.length < 150000 ? { logoUrl } : {}),
+            ...(watermarkLogoUrl && watermarkLogoUrl.length < 150000 ? { watermarkLogoUrl } : {})
+          };
+        }
+        localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(compactUser));
+      } catch (_) {}
+    }
+  }
+};
+
 export const executeAsAdmin = async <T>(operation: () => Promise<T>): Promise<T> => {
   // If already logged in as admin in Firebase Auth, execute directly
   if (auth.currentUser?.email === ADMIN_EMAIL) {
@@ -159,7 +211,7 @@ export const touchUserActivity = async (userId: string, force: boolean = false):
           return parsed.lastActiveAt;
         }
         parsed.lastActiveAt = now;
-        localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(parsed));
+        safeSaveSessionUser(parsed);
       }
     }
   } catch (_) {}
@@ -624,7 +676,7 @@ export const registerUser = async (userData: Omit<User, 'id' | 'createdAt' | 'pa
     cachedUsers = null;
 
     // Save session locally
-    localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(newUser));
+    safeSaveSessionUser(newUser);
 
     return { success: true, message: 'Account created successfully!', user: newUser };
   } catch (error: any) {
@@ -698,7 +750,7 @@ export const loginUser = async (identifier: string, password: string): Promise<{
       }
       const nowTs = Date.now();
       const updatedDbUser: User = { ...dbUser, lastActiveAt: nowTs };
-      localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(updatedDbUser));
+      safeSaveSessionUser(updatedDbUser);
       touchUserActivity(updatedDbUser.id, true).catch(() => {});
       return { success: true, user: updatedDbUser, message: 'Login successful' };
     }
@@ -797,7 +849,7 @@ export const loginUser = async (identifier: string, password: string): Promise<{
     }
 
     // Save session locally
-    localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(finalUser));
+    safeSaveSessionUser(finalUser);
 
     return { success: true, user: finalUser, message: 'Login successful' };
 
@@ -825,7 +877,7 @@ export const loginUser = async (identifier: string, password: string): Promise<{
           }
 
           const updatedDbUser: User = { ...dbUser, lastActiveAt: Date.now() };
-          localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(updatedDbUser));
+          safeSaveSessionUser(updatedDbUser);
           touchUserActivity(updatedDbUser.id, true).catch(() => {});
           return { success: true, user: updatedDbUser, message: "Login successful" };
         }
@@ -857,7 +909,7 @@ export const loginUser = async (identifier: string, password: string): Promise<{
                passwordHash: 'firebase',
                createdAt: Date.now()
             };
-            localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(adminUser));
+            safeSaveSessionUser(adminUser);
             return { success: true, user: adminUser, message: 'Admin Password Migrated & Logged In' };
           } catch (migErr) {
             const newUserCredential = await createUserWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASS_MAPPING);
@@ -873,7 +925,7 @@ export const loginUser = async (identifier: string, password: string): Promise<{
               await setDoc(doc(db, "users", newUserCredential.user.uid), adminUser); 
             } catch(e){}
             
-            localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(adminUser));
+            safeSaveSessionUser(adminUser);
             return { success: true, user: adminUser, message: 'Admin Account Created & Logged In' };
           }
         } catch (createErr: any) {
@@ -889,7 +941,7 @@ export const loginUser = async (identifier: string, password: string): Promise<{
          passwordHash: 'local',
          createdAt: Date.now()
       };
-      localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(adminUser));
+      safeSaveSessionUser(adminUser);
       return { success: true, user: adminUser, message: 'Logged in (Local Mode - Auth Bypassed)' };
     }
 
@@ -918,7 +970,7 @@ export const updateUser = async (updatedUser: User): Promise<void> => {
   const cleanUser: User = JSON.parse(JSON.stringify(updatedUser));
 
   // Update local session immediately for UX speed
-  localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(cleanUser));
+  safeSaveSessionUser(cleanUser);
   
   const performUpdate = async () => {
     if (cleanUser.id === 'local-admin') return;
@@ -1083,39 +1135,27 @@ const writeLocalUsersBackup = (users: User[]) => {
   if (!Array.isArray(users)) return;
   try {
     localStorage.setItem('total_users_count', users.length.toString());
-    const lightUsers = users.map(u => {
-      if (u.instituteProfile?.logoUrl && u.instituteProfile.logoUrl.length > 500) {
-        const { logoUrl, ...restProfile } = u.instituteProfile;
-        return { ...u, instituteProfile: restProfile };
-      }
-      return u;
-    });
-    localStorage.setItem('aplus_all_users_backup', JSON.stringify(lightUsers));
-  } catch (_) {
-    // If localStorage is tight, store an even lighter subset (still keeping subscription & paperUsage)
-    try {
-      const ultraLight = users.map(u => ({
-        id: u.id,
-        name: u.name,
-        email: u.email,
-        mobile: u.mobile,
-        whatsapp: u.whatsapp,
-        createdAt: u.createdAt,
-        lastActiveAt: u.lastActiveAt,
-        isBlocked: u.isBlocked,
-        subscription: u.subscription,
-        paperUsage: u.paperUsage,
-        instituteProfile: u.instituteProfile
-          ? {
-              instituteName: u.instituteProfile.instituteName,
-              contactNumber: u.instituteProfile.contactNumber,
-              city: u.instituteProfile.city,
-            }
-          : undefined,
-      }));
-      localStorage.setItem('aplus_all_users_backup', JSON.stringify(ultraLight));
-    } catch (_) {}
-  }
+    const ultraLight = users.slice(0, 250).map(u => ({
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      mobile: u.mobile,
+      whatsapp: u.whatsapp,
+      createdAt: u.createdAt,
+      lastActiveAt: u.lastActiveAt,
+      isBlocked: u.isBlocked,
+      subscription: u.subscription,
+      paperUsage: u.paperUsage,
+      instituteProfile: u.instituteProfile
+        ? {
+            instituteName: u.instituteProfile.instituteName,
+            contactNumber: u.instituteProfile.contactNumber,
+            city: u.instituteProfile.city,
+          }
+        : undefined,
+    }));
+    localStorage.setItem('aplus_all_users_backup', JSON.stringify(ultraLight));
+  } catch (_) {}
 };
 
 export const getCachedUsersSync = (): User[] => {
@@ -1152,7 +1192,7 @@ let lastActiveUsers3MFetchTime = 0;
 
 const writeActiveUsers3MCache = (users: User[]) => {
   try {
-    const ultraLight = (users || []).map(u => ({
+    const ultraLight = (users || []).slice(0, 250).map(u => ({
       id: u.id,
       name: u.name,
       email: u.email,
@@ -1612,7 +1652,7 @@ export const changeUserPassword = async (
         try {
           const parsed = JSON.parse(stored);
           parsed.passwordHash = safeNew;
-          localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(parsed));
+          safeSaveSessionUser(parsed);
         } catch {}
       }
     }
@@ -1732,7 +1772,7 @@ export const subscribeToAuth = (callback: (user: User | null) => void) => {
             touchUserActivity(u.id, false).catch(() => {});
           }
 
-          localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(u));
+          safeSaveSessionUser(u);
           callback(u);
         } else {
            // If server confirmed user profile was deleted, sign out non-admin user
@@ -1750,7 +1790,7 @@ export const subscribeToAuth = (callback: (user: User | null) => void) => {
                   u.id = firebaseUser.uid;
                   u.name = 'Master Admin';
                   u.email = 'admin';
-                  localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(u));
+                  safeSaveSessionUser(u);
                 }
                 callback(u);
                 return;
@@ -1765,7 +1805,7 @@ export const subscribeToAuth = (callback: (user: User | null) => void) => {
               passwordHash: '', 
               createdAt: Date.now() 
            };
-           localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(fallbackUser));
+           safeSaveSessionUser(fallbackUser);
            callback(fallbackUser);
         }
       } catch (e) {

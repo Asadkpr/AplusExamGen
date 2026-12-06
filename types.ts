@@ -178,6 +178,7 @@ export interface SavedPaper {
   bubbleSheetPosition?: BubbleSheetPosition;
   watermarkOpacity?: number;
   papersPerSheet?: 1 | 2;
+  showQuestionBorder?: boolean;
 }
 
 export type ViewState = 

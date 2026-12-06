@@ -235,6 +235,21 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
   const [pageBreakAfterMCQ, setPageBreakAfterMCQ] = useState(false);
   const [bubbleSheetPosition, setBubbleSheetPosition] = useState<BubbleSheetPosition>('above_mcq');
   const [papersPerSheet, setPapersPerSheet] = useState<1 | 2>(initialPaper?.papersPerSheet || 1);
+  const [showQuestionBorder, setShowQuestionBorder] = useState<boolean>(() => {
+    if (initialPaper?.showQuestionBorder !== undefined) return initialPaper.showQuestionBorder;
+    try {
+      const saved = localStorage.getItem(`aplus_question_border_${user.id}`);
+      if (saved !== null) return saved === 'true';
+    } catch (_) {}
+    return true;
+  });
+
+  const handleToggleQuestionBorder = (nextVal: boolean) => {
+    setShowQuestionBorder(nextVal);
+    try {
+      localStorage.setItem(`aplus_question_border_${user.id}`, String(nextVal));
+    } catch (_) {}
+  };
   const normalizeWatermarkLevel = (val?: number): number => {
     if (val === undefined || val === null || Number.isNaN(Number(val))) return 3;
     const n = Number(val);
@@ -356,7 +371,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
       window.removeEventListener('resize', updateScale);
       if (observer) observer.disconnect();
     };
-  }, [step, fontSize, lineSpacing, selectedMedium, showAnswerKey, headerStyle, pageBreakAfterMCQ, bubbleSheetPosition, papersPerSheet, sectionSelections]);
+  }, [step, fontSize, lineSpacing, selectedMedium, showAnswerKey, headerStyle, pageBreakAfterMCQ, bubbleSheetPosition, papersPerSheet, showQuestionBorder, sectionSelections]);
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -436,6 +451,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
       setHeaderStyle(paper.headerStyle || getInitialHeaderStyle());
       if (paper.bubbleSheetPosition) setBubbleSheetPosition(paper.bubbleSheetPosition);
       if (paper.papersPerSheet) setPapersPerSheet(paper.papersPerSheet);
+      if (paper.showQuestionBorder !== undefined) setShowQuestionBorder(paper.showQuestionBorder);
       if (paper.watermarkOpacity !== undefined) setWatermarkOpacity(normalizeWatermarkLevel(paper.watermarkOpacity));
       
       const selections: Record<string, string[]> = {};
@@ -461,6 +477,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
     } else if (initialPattern) {
       setSelectedClass(initialPattern.classLevel || '');
       setSelectedSubject(initialPattern.subject || '');
+      setSelectedMedium(isUrduStyleSubject(initialPattern.subject || '') ? 'Urdu' : 'English');
       setOriginalSections(initialPattern.sections);
       setEffectiveSections(initialPattern.sections);
       setSelectedPatternId(initialPattern.id);
@@ -707,6 +724,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
   const handleSubjectSelect = (subj: string) => {
     if (subj !== selectedSubject) {
       setSelectedSubject(subj);
+      setSelectedMedium(isUrduStyleSubject(subj) ? 'Urdu' : 'English');
       setSelectedChapters([]);
       setSelectedSubtopics([]);
       setSelectedPatternId('');
@@ -1143,7 +1161,8 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
         headerStyle: headerStyle || 'default',
         bubbleSheetPosition: bubbleSheetPosition || 'above_mcq',
         papersPerSheet: papersPerSheet || 1,
-        watermarkOpacity: watermarkOpacity
+        watermarkOpacity: watermarkOpacity,
+        showQuestionBorder: Boolean(showQuestionBorder)
       };
 
       const targetId = savedPaperId || initialPaper?.id;
@@ -1697,13 +1716,41 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
     });
   };
 
-  // Helper to render MCQ Options in a single line if applicable
+  // Helper to render MCQ Options respecting selectedMedium ('Urdu' -> only Urdu, 'English' -> only English, 'Both' -> both)
   const renderMCQOptionsSelection = (q: Question) => {
-    const hasEng = q.options && q.options.length > 0;
-    const hasUrdu = q.optionsUrdu && q.optionsUrdu.length > 0;
-    const isDual = hasEng && hasUrdu;
+    const engOpts = Array.isArray(q.options) ? q.options.map(o => (o || '').trim()).filter(Boolean) : [];
+    const urduOpts = Array.isArray(q.optionsUrdu) ? q.optionsUrdu.map(o => (o || '').trim()).filter(Boolean) : [];
+    const hasEng = engOpts.length > 0;
+    const hasUrdu = urduOpts.length > 0;
 
     if (!hasEng && !hasUrdu) return null;
+
+    const areIdentical = hasEng && hasUrdu && engOpts.join('|') === urduOpts.join('|');
+
+    let showEng = false;
+    let showUrdu = false;
+
+    if (selectedMedium === 'Urdu') {
+      showUrdu = hasUrdu;
+      showEng = !hasUrdu && hasEng;
+    } else if (selectedMedium === 'English') {
+      showEng = hasEng;
+      showUrdu = !hasEng && hasUrdu;
+    } else {
+      // Both
+      if (areIdentical) {
+        if (urduOpts.some(o => isUrdu(o))) {
+          showUrdu = true;
+        } else {
+          showEng = true;
+        }
+      } else {
+        showEng = hasEng;
+        showUrdu = hasUrdu;
+      }
+    }
+
+    const isDual = showEng && showUrdu;
 
     const containerClass = isDual
       ? "grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 mt-1.5 pt-1.5 border-t border-surface-700/30"
@@ -1711,9 +1758,9 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
 
     return (
       <div className={containerClass}>
-        {hasEng && (
+        {showEng && (
           <div className={isDual ? "grid grid-cols-2 gap-x-4 gap-y-0.5" : "flex flex-wrap gap-x-6 gap-y-1"}>
-            {q.options!.map((opt, i) => (
+            {engOpts.map((opt, i) => (
               <div key={i} className={`flex items-start gap-1.5 text-[11px] leading-snug ${q.correctAnswer === String.fromCharCode(65 + i) ? 'text-gold-500 font-black' : 'text-theme-text-muted'}`}>
                 <span className="opacity-50 font-bold shrink-0">{String.fromCharCode(65 + i)}.</span>
                 <span className="break-words">{renderFormattedPreview(opt)}</span>
@@ -1721,9 +1768,9 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
             ))}
           </div>
         )}
-        {hasUrdu && (
-          <div className={isDual ? "grid grid-cols-2 gap-x-4 gap-y-0.5 text-right font-urdu" : "flex flex-wrap flex-row-reverse gap-x-6 gap-y-1 font-urdu"} dir="rtl">
-            {q.optionsUrdu!.map((opt, i) => (
+        {showUrdu && (
+          <div className={isDual ? "grid grid-cols-2 gap-x-4 gap-y-0.5 text-right font-urdu" : "flex flex-wrap flex-row-reverse gap-x-6 gap-y-1 font-urdu w-full"} dir="rtl">
+            {urduOpts.map((opt, i) => (
               <div key={i} className={`flex items-start gap-1.5 text-[12px] leading-snug ${q.correctAnswer === String.fromCharCode(65 + i) ? 'text-gold-500 font-black' : 'text-theme-text-muted opacity-80'}`}>
                 <span className="opacity-30 font-bold shrink-0">({String.fromCharCode(65 + i)})</span>
                 <span className="break-words">{renderFormattedPreview(opt)}</span>
@@ -1774,7 +1821,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
             {question ? <CheckCircle size={18} className="text-gold-500" /> : <ChevronRight size={18} className="text-gray-700" />}
           </div>
         </div>
-        {question && (question.type === 'MCQ' || (question as any).options) && renderMCQOptionsSelection(question)}
+        {question && (question.type === 'MCQ' || Boolean(question.options?.length || question.optionsUrdu?.length)) && renderMCQOptionsSelection(question)}
       </div>
     );
   };
@@ -1783,351 +1830,116 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
   const classSubjects = subjectsMap[selectedClass] || [];
 
   return (
-    <div className="min-h-screen bg-surface-900 flex flex-col relative print:bg-white font-sans transition-colors duration-300 tex2jax_process">
-      <header className="bg-surface-800 border-b border-surface-700 sticky top-0 z-[100] print:hidden min-h-[60px] sm:min-h-[90px] py-1.5 sm:py-0 flex flex-col justify-center px-2 sm:px-6 shadow-2xl">
-          <div className={`${step === 5 ? 'max-w-none' : 'max-w-7xl'} mx-auto w-full flex items-center justify-between gap-1.5 sm:gap-4`}>
-              <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
-                <button onClick={() => step > 1 ? setStep(step - 1) : onBack()} className="text-theme-text-muted hover:text-gold-500 p-1 sm:p-2 transition-colors flex items-center gap-0.5 sm:gap-1 group">
-                  <ArrowLeft size={16} className="sm:w-5 sm:h-5 group-hover:-translate-x-1 transition-transform" />
-                  <span className="text-[9px] sm:text-xs font-black uppercase tracking-widest hidden sm:inline">Back</span>
-                </button>
-                <button onClick={onBack} title="Dashboard" className="hidden md:block text-theme-text-muted hover:text-gold-500 p-2 hover:bg-surface-700 rounded-lg transition-all"><Home size={18} /></button>
-              </div>
-
-              <div className="flex-grow min-w-0 flex items-center justify-center">
-                {step === 7 ? (
-                  <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-2 w-full max-w-full animate-fadeIn">
-                    <h2 className="hidden xl:block text-xl font-black text-theme-text-main uppercase tracking-tighter mr-2">Paper Preview</h2>
-                    {/* Font Size Stepper (-) / (+) */}
-                    <div className="bg-surface-900/50 border border-surface-700 px-1 sm:px-2.5 py-0.5 sm:py-1 rounded-lg sm:rounded-xl flex items-center gap-1 sm:gap-2 shadow-inner shrink-0">
-                       <span className="text-[8px] sm:text-[9px] text-theme-text-muted font-black uppercase tracking-tight sm:tracking-widest whitespace-nowrap">Font:</span>
-                       <div className="flex items-center bg-surface-800 border border-surface-700 rounded-md sm:rounded-lg overflow-hidden">
-                          <button
-                            type="button"
-                            onClick={() => setFontSize(prev => Math.max(8, prev - 1))}
-                            disabled={fontSize <= 8}
-                            className="w-4 h-5 sm:w-7 sm:h-7 flex items-center justify-center text-xs sm:text-sm font-black text-theme-text-main hover:bg-gold-500 hover:text-black transition-colors disabled:opacity-30 disabled:cursor-not-allowed select-none"
-                            title="Decrease Font Size (-)"
-                          >
-                            -
-                          </button>
-                          <span className="px-1 sm:px-2 text-[8px] sm:text-[11px] font-black text-theme-text-main min-w-[20px] sm:min-w-[34px] text-center select-none">
-                            {fontSize}px
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setFontSize(prev => Math.min(20, prev + 1))}
-                            disabled={fontSize >= 20}
-                            className="w-4 h-5 sm:w-7 sm:h-7 flex items-center justify-center text-xs sm:text-sm font-black text-theme-text-main hover:bg-gold-500 hover:text-black transition-colors disabled:opacity-30 disabled:cursor-not-allowed select-none"
-                            title="Increase Font Size (+)"
-                          >
-                            +
-                          </button>
-                       </div>
+    <div className={`${step === 7 ? 'min-h-screen lg:h-screen lg:overflow-hidden print:h-auto print:overflow-visible' : 'min-h-screen'} bg-surface-900 flex flex-col relative print:bg-white font-sans transition-colors duration-300 tex2jax_process`}>
+      <header className="bg-surface-800 border-b border-surface-700 min-h-[60px] sm:min-h-[72px] shrink-0 sticky top-0 z-[100] print:hidden py-1.5 sm:py-0 flex flex-col justify-center px-2.5 sm:px-6 shadow-2xl transition-colors">
+          <div className={`${step === 5 || step === 7 ? 'max-w-[1460px]' : 'max-w-7xl'} mx-auto w-full flex items-center justify-between gap-1.5 sm:gap-4`}>
+              {step === 7 ? (
+                <>
+                  {/* Left: Brand & Paper Editor Title */}
+                  <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+                    <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gold-500/15 border border-gold-500/30 flex items-center justify-center text-gold-600 shrink-0">
+                      <GraduationCap size={20} />
                     </div>
-
-                    {/* Line Spacing Stepper (-) / (+) */}
-                    <div className="bg-surface-900/50 border border-surface-700 px-1 sm:px-2.5 py-0.5 sm:py-1 rounded-lg sm:rounded-xl flex items-center gap-1 sm:gap-2 shadow-inner shrink-0">
-                       <span className="text-[8px] sm:text-[9px] text-theme-text-muted font-black uppercase tracking-tight sm:tracking-widest whitespace-nowrap">Space:</span>
-                       <div className="flex items-center bg-surface-800 border border-surface-700 rounded-md sm:rounded-lg overflow-hidden">
-                          <button
-                            type="button"
-                            onClick={() => setLineSpacing(prev => Math.max(-10, prev - 1))}
-                            disabled={lineSpacing <= -10}
-                            className="w-4 h-5 sm:w-7 sm:h-7 flex items-center justify-center text-xs sm:text-sm font-black text-theme-text-main hover:bg-gold-500 hover:text-black transition-colors disabled:opacity-30 disabled:cursor-not-allowed select-none"
-                            title="Decrease Line Spacing (-)"
-                          >
-                            -
-                          </button>
-                          <span className="px-1 sm:px-2 text-[8px] sm:text-[11px] font-black text-theme-text-main min-w-[16px] sm:min-w-[28px] text-center select-none">
-                            {lineSpacing}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setLineSpacing(prev => Math.min(10, prev + 1))}
-                            disabled={lineSpacing >= 10}
-                            className="w-4 h-5 sm:w-7 sm:h-7 flex items-center justify-center text-xs sm:text-sm font-black text-theme-text-main hover:bg-gold-500 hover:text-black transition-colors disabled:opacity-30 disabled:cursor-not-allowed select-none"
-                            title="Increase Line Spacing (+)"
-                          >
-                            +
-                          </button>
-                       </div>
-                    </div>
-
-                    {/* Header Style Selector (8 Headers - remembers selection by default) */}
-                    <div className="bg-surface-900/50 border border-surface-700 pl-1 sm:pl-3 pr-1 py-0.5 sm:py-1 rounded-lg sm:rounded-xl flex items-center gap-1 sm:gap-2 shadow-inner shrink-0">
-                       <span className="text-[8px] sm:text-[9px] text-theme-text-muted font-black uppercase tracking-tight sm:tracking-widest whitespace-nowrap">Header:</span>
-                       <select
-                         value={headerStyle}
-                         onChange={(e) => handleHeaderStyleChange(e.target.value as any)}
-                         className="bg-surface-800 border border-surface-700 text-theme-text-main text-[8px] sm:text-[11px] font-bold rounded-md sm:rounded-lg px-1 sm:px-2 py-0.5 sm:py-1 outline-none focus:ring-1 focus:ring-gold-500/50 transition-all cursor-pointer max-w-[85px] sm:max-w-none"
-                         title="Select Paper Header Style"
-                       >
-                         <option value="default">Default Header</option>
-                         <option value="sba">SBA Header</option>
-                         <option value="layout3">Layout 3</option>
-                         <option value="layout4">Layout 4</option>
-                         <option value="layout5">Layout 5</option>
-                         <option value="layout6">Layout 6</option>
-                         <option value="layout7">Layout 7</option>
-                         <option value="layout8">Layout 8</option>
-                       </select>
-                    </div>
-
-                    {/* Bubble Sheet Placement */}
-                    <div className="bg-surface-900/50 border border-surface-700 pl-1 sm:pl-3 pr-1 py-0.5 sm:py-1 rounded-lg sm:rounded-xl flex items-center gap-1 sm:gap-2 shadow-inner shrink-0">
-                       <span className="text-[8px] sm:text-[9px] text-theme-text-muted font-black uppercase tracking-tight sm:tracking-widest whitespace-nowrap">Bubble:</span>
-                       <select
-                         value={bubbleSheetPosition}
-                         onChange={(e) => setBubbleSheetPosition(e.target.value as BubbleSheetPosition)}
-                         className="bg-surface-800 border border-surface-700 text-theme-text-main text-[8px] sm:text-[11px] font-bold rounded-md sm:rounded-lg px-1 sm:px-2 py-0.5 sm:py-1 outline-none focus:ring-1 focus:ring-gold-500/50 transition-all cursor-pointer max-w-[78px] sm:max-w-none"
-                         title="Select MCQ Bubble Sheet Position"
-                       >
-                         <option value="above_mcq">Above MCQs</option>
-                         <option value="below_mcq">Below MCQs</option>
-                         <option value="paper_end">End of Paper</option>
-                         <option value="none">Off / Hide</option>
-                       </select>
-                    </div>
-
-                    {/* Pages Per Sheet (1 or 2 Pages Side by Side per Sheet) */}
-                    <div className="bg-surface-900/50 border border-surface-700 pl-1 sm:pl-3 pr-1 py-0.5 sm:py-1 rounded-lg sm:rounded-xl flex items-center gap-1 sm:gap-2 shadow-inner shrink-0">
-                       <span className="text-[8px] sm:text-[9px] text-theme-text-muted font-black uppercase tracking-tight sm:tracking-widest whitespace-nowrap">Pages/Sheet:</span>
-                       <select
-                         value={papersPerSheet}
-                         onChange={(e) => setPapersPerSheet(Number(e.target.value) as 1 | 2)}
-                         className="bg-surface-800 border border-surface-700 text-theme-text-main text-[8px] sm:text-[11px] font-bold rounded-md sm:rounded-lg px-1 sm:px-2 py-0.5 sm:py-1 outline-none focus:ring-1 focus:ring-gold-500/50 transition-all cursor-pointer"
-                         title="Select Pages Per Sheet (1 Page Portrait or 2 Pages Side by Side on Landscape Sheet)"
-                       >
-                         <option value={1}>1 Page / Sheet</option>
-                         <option value={2}>2 Pages / Sheet</option>
-                       </select>
-                    </div>
-
-                    {/* Watermark Opacity Stepper (-) / (+) : 0 to 10 */}
-                    <div className="bg-surface-900/50 border border-surface-700 px-1 sm:px-2.5 py-0.5 sm:py-1 rounded-lg sm:rounded-xl flex items-center gap-1 sm:gap-2 shadow-inner shrink-0">
-                       <span className="text-[8px] sm:text-[9px] text-theme-text-muted font-black uppercase tracking-tight sm:tracking-widest whitespace-nowrap" title="Background Logo Watermark Opacity (0 to 10)">Watermark:</span>
-                       <div className="flex items-center bg-surface-800 border border-surface-700 rounded-md sm:rounded-lg overflow-hidden">
-                          <button
-                            type="button"
-                            onClick={() => setWatermarkOpacity(prev => Math.max(0, prev - 1))}
-                            disabled={watermarkOpacity <= 0}
-                            className="w-4 h-5 sm:w-7 sm:h-7 flex items-center justify-center text-xs sm:text-sm font-black text-theme-text-main hover:bg-gold-500 hover:text-black transition-colors disabled:opacity-30 disabled:cursor-not-allowed select-none"
-                            title="Decrease Watermark Opacity (-)"
-                          >
-                            -
-                          </button>
-                          <span className="px-1 sm:px-2 text-[8px] sm:text-[11px] font-black text-theme-text-main min-w-[22px] sm:min-w-[30px] text-center select-none">
-                            {watermarkOpacity}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setWatermarkOpacity(prev => Math.min(10, prev + 1))}
-                            disabled={watermarkOpacity >= 10}
-                            className="w-4 h-5 sm:w-7 sm:h-7 flex items-center justify-center text-xs sm:text-sm font-black text-theme-text-main hover:bg-gold-500 hover:text-black transition-colors disabled:opacity-30 disabled:cursor-not-allowed select-none"
-                            title="Increase Watermark Opacity (+)"
-                          >
-                            +
-                          </button>
-                       </div>
-                    </div>
-
-                    {/* Direct Save Button */}
-                    <Button 
-                      onClick={() => executeSave(true)} 
-                      disabled={isSavingPaper}
-                      variant="primary" 
-                      className="!w-auto !h-6 sm:!h-9 !py-0.5 sm:!py-1.5 !px-2 sm:!px-4 !text-[8px] sm:!text-[11px] flex items-center font-black shadow-lg whitespace-nowrap bg-gold-500 hover:bg-gold-400 text-black border-none shrink-0"
-                      title="Save this exam paper to database"
-                    >
-                      <Save size={11} className={`mr-1 sm:mr-1.5 sm:w-3.5 sm:h-3.5 ${isSavingPaper ? 'animate-spin' : ''}`} /> 
-                      <span>{isSavingPaper ? 'Saving...' : (savedPaperId || initialPaper ? 'Update' : 'Save')}</span>
-                    </Button>
-
-                    {/* Direct Print Button */}
-                    <Button 
-                      onClick={handlePrint} 
-                      disabled={isSavingPaper || isDownloadingPdf}
-                      variant="secondary" 
-                      className="!w-auto !h-6 sm:!h-9 !py-0.5 sm:!py-1.5 !px-2 sm:!px-3 !text-[8px] sm:!text-[10px] flex items-center font-bold whitespace-nowrap bg-surface-700 hover:bg-surface-600 text-theme-text-main border-surface-600 shrink-0"
-                      title="Open print dialog"
-                    >
-                      <Printer size={11} className="mr-1 text-gold-400 sm:w-3.5 sm:h-3.5" /> 
-                      <span>Print</span>
-                    </Button>
-
-                    {/* Direct PDF Download Button */}
-                    <Button 
-                      onClick={handleDownloadPdf} 
-                      disabled={isDownloadingPdf || isSavingPaper}
-                      variant="secondary" 
-                      className="!w-auto !h-6 sm:!h-9 !py-0.5 sm:!py-1.5 !px-2 sm:!px-3 !text-[8px] sm:!text-[10px] flex items-center font-bold whitespace-nowrap bg-surface-700 hover:bg-surface-600 text-theme-text-main border-surface-600 shrink-0"
-                      title="Download paper as PDF"
-                    >
-                      <FileDown size={11} className={`mr-1 text-gold-400 sm:w-3.5 sm:h-3.5 ${isDownloadingPdf ? 'animate-bounce' : ''}`} /> 
-                      <span>{isDownloadingPdf ? 'PDF...' : 'PDF'}</span>
-                    </Button>
-
-                    {/* Setting Toggle Dropdown (Word 'Setting' instead of icon) */}
-                    <div className="relative shrink-0" ref={actionsMenuRef}>
-                      <Button 
-                        onClick={() => setIsActionsMenuOpen(prev => !prev)}
-                        variant="secondary" 
-                        className="!w-auto !h-6 sm:!h-9 !py-0.5 sm:!py-1.5 !px-2 sm:!px-3 !text-[8px] sm:!text-[10px] flex items-center font-black shadow-lg whitespace-nowrap bg-surface-800 hover:bg-surface-700 border-surface-600"
-                        title="Paper Setting"
-                      >
-                        <span className="text-gold-400 font-black tracking-wide">Setting</span>
-                        <ChevronDown size={9} className={`ml-1 opacity-70 transition-transform ${isActionsMenuOpen ? 'rotate-180' : ''}`} />
-                      </Button>
-                      {isActionsMenuOpen && (
-                        <div className="absolute right-0 top-full pt-2 w-60 max-w-[calc(100vw-24px)] z-[150] animate-fadeIn">
-                          <div className="bg-surface-800 border border-surface-700 rounded-xl shadow-2xl overflow-hidden divide-y divide-surface-700">
-                            <button 
-                              onClick={() => { setIsActionsMenuOpen(false); executeSave(true); }} 
-                              disabled={isSavingPaper} 
-                              className="w-full text-left px-4 py-3 text-[11px] text-theme-text-muted hover:bg-gold-500 hover:text-black flex items-center gap-3 transition-colors font-black uppercase disabled:opacity-50"
-                            >
-                              <Save size={15} className="text-gold-500" /> 
-                              {isSavingPaper ? 'Saving...' : (savedPaperId || initialPaper ? 'Update Paper' : 'Save Paper')}
-                            </button>
-                            <button 
-                              onClick={handleDownloadPdf} 
-                              className="w-full text-left px-4 py-3 text-[11px] text-theme-text-muted hover:bg-gold-500 hover:text-black flex items-center gap-3 transition-colors font-black uppercase"
-                            >
-                              <FileDown size={15} className="text-gold-500" /> 
-                              Download PDF
-                            </button>
-                            <button 
-                              onClick={handlePrint} 
-                              className="w-full text-left px-4 py-3 text-[11px] text-theme-text-muted hover:bg-gold-500 hover:text-black flex items-center gap-3 transition-colors font-black uppercase"
-                            >
-                              <Printer size={15} className="text-gold-500" /> 
-                              Print Paper
-                            </button>
-                            <div className="px-4 py-2.5 flex items-center justify-between gap-2">
-                              <span className="text-[10px] text-theme-text-muted font-black uppercase flex items-center gap-2">
-                                <Layout size={14} className="text-gold-500" />
-                                Pages Per Sheet
-                              </span>
-                              <select
-                                value={papersPerSheet}
-                                onChange={(e) => setPapersPerSheet(Number(e.target.value) as 1 | 2)}
-                                className="bg-surface-900 border border-surface-700 text-theme-text-main text-[10px] font-bold rounded-lg px-2 py-1 outline-none"
-                              >
-                                <option value={1}>1 Page / Sheet</option>
-                                <option value={2}>2 Pages / Sheet</option>
-                              </select>
-                            </div>
-                            <div className="px-4 py-2.5 flex items-center justify-between gap-2">
-                              <span className="text-[10px] text-theme-text-muted font-black uppercase flex items-center gap-2">
-                                <CheckCircle size={14} className="text-gold-500" />
-                                Bubble Sheet
-                              </span>
-                              <select
-                                value={bubbleSheetPosition}
-                                onChange={(e) => setBubbleSheetPosition(e.target.value as BubbleSheetPosition)}
-                                className="bg-surface-900 border border-surface-700 text-theme-text-main text-[10px] font-bold rounded-lg px-2 py-1 outline-none"
-                              >
-                                <option value="above_mcq">Above MCQs</option>
-                                <option value="below_mcq">Below MCQs</option>
-                                <option value="paper_end">End of Paper</option>
-                                <option value="none">Off / Hide</option>
-                              </select>
-                            </div>
-                            <div className="px-4 py-2.5 space-y-1.5">
-                              <div className="flex items-center justify-between">
-                                <span className="text-[10px] text-theme-text-muted font-black uppercase flex items-center gap-2">
-                                  <Sliders size={14} className="text-gold-500" />
-                                  Watermark Opacity
-                                </span>
-                                <span className="text-[10px] font-black text-gold-500">{watermarkOpacity} / 10</span>
-                              </div>
-                              <input
-                                type="range"
-                                min={0}
-                                max={10}
-                                step={1}
-                                value={watermarkOpacity}
-                                onChange={(e) => setWatermarkOpacity(Number(e.target.value))}
-                                className="w-full accent-gold-500 cursor-pointer"
-                              />
-                            </div>
-                            <button 
-                              onClick={() => { setPageBreakAfterMCQ(!pageBreakAfterMCQ); setIsActionsMenuOpen(false); }} 
-                              className="w-full text-left px-4 py-3 text-[11px] text-theme-text-muted hover:bg-gold-500 hover:text-black flex items-center justify-between transition-colors font-black uppercase"
-                            >
-                              <span className="flex items-center gap-3">
-                                <Scissors size={15} className="text-gold-500" /> 
-                                Page Break
-                              </span>
-                              <span className={`text-[9px] px-1.5 py-0.5 rounded font-black ${pageBreakAfterMCQ ? 'bg-gold-500 text-black' : 'bg-surface-700 text-theme-text-muted'}`}>
-                                {pageBreakAfterMCQ ? 'ON' : 'OFF'}
-                              </span>
-                            </button>
-                            <button 
-                              onClick={() => { setShowAnswerKey(!showAnswerKey); setIsActionsMenuOpen(false); }} 
-                              className="w-full text-left px-4 py-3 text-[11px] text-theme-text-muted hover:bg-gold-500 hover:text-black flex items-center justify-between transition-colors font-black uppercase"
-                            >
-                              <span className="flex items-center gap-3">
-                                <Key size={15} className="text-gold-500" /> 
-                                Answer Key
-                              </span>
-                              <span className={`text-[9px] px-1.5 py-0.5 rounded font-black ${showAnswerKey ? 'bg-gold-500 text-black' : 'bg-surface-700 text-theme-text-muted'}`}>
-                                {showAnswerKey ? 'VISIBLE' : 'HIDDEN'}
-                              </span>
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-theme-text-main font-black text-sm sm:text-lg tracking-tight truncate">APlus ExamGen</span>
+                      <span className="hidden sm:inline text-surface-600 font-light text-lg">|</span>
+                      <span className="hidden sm:inline text-gold-600 font-bold text-sm sm:text-base truncate">Paper Editor</span>
                     </div>
                   </div>
-                ) : (
-                  <nav className="flex items-center w-full max-w-2xl">
-                    {STEPS_INFO.map((s, idx) => (
-                      <React.Fragment key={s.num}>
-                        <div className="flex flex-col items-center group relative">
-                          <div className={`w-6 h-6 sm:w-8 sm:h-8 rounded-full flex items-center justify-center font-bold text-[9px] sm:text-xs transition-all duration-500 border-2 ${step === s.num ? 'bg-gold-500 text-black border-gold-500 scale-110 shadow-[0_0_15px_rgba(245,158,11,0.4)] z-10' : step > s.num ? 'bg-gold-500/20 text-gold-500 border-gold-500/60' : 'bg-surface-800 text-theme-text-muted border-surface-700'}`}>
-                            {step > s.num ? <Check size={12} strokeWidth={4} /> : s.num}
-                          </div>
-                          <span className={`absolute -bottom-6 text-[7px] sm:text-[9px] font-black uppercase tracking-tighter sm:tracking-widest whitespace-nowrap transition-colors duration-300 ${step === s.num ? 'text-gold-500' : 'text-theme-text-muted'}`}>{s.label}</span>
-                        </div>
-                        {idx < STEPS_INFO.length - 1 && (
-                          <div className="flex-1 h-[1.5px] bg-surface-700 mx-1 sm:mx-2 relative overflow-hidden">
-                            <div className="absolute inset-0 bg-gold-500 transition-all duration-700 ease-in-out" style={{ transform: `translateX(${step > s.num ? '0%' : '-100%'})` }} />
-                          </div>
-                        )}
-                      </React.Fragment>
-                    ))}
-                  </nav>
-                )}
-              </div>
 
-              {step !== 7 && (
-                <div className="min-w-[40px] sm:min-w-[120px] flex items-center justify-end gap-2">
-                   {!isUserAdmin && !initialPaper && (
-                     <span className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#FBF9F5] border border-[#E6D5B8] text-[10px] font-bold text-[#9E763B] whitespace-nowrap">
-                       <span>
-                         {currentAccessEval.subscription.status === 'paid' ? 'Paid' : 'Demo'}:{' '}
-                         {currentAccessEval.dailyUsed}/{currentAccessEval.dailyLimit > 0 ? currentAccessEval.dailyLimit : '∞'} today
+                  {/* Right: Live Preview Badge, Navigation & Mobile Settings Toggler */}
+                  <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+                    <div className="hidden md:flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FBF6EE] border border-[#E6D5B8] text-[#94703C] text-xs font-extrabold">
+                      <CheckCircle size={14} className="text-gold-600" />
+                      <span>Live Preview</span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={onBack}
+                      title="Dashboard"
+                      className="text-theme-text-muted hover:text-gold-500 p-1.5 sm:p-2 hover:bg-surface-750 rounded-lg transition-all cursor-pointer"
+                    >
+                      <Home size={18} />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => step > 1 ? setStep(step - 1) : onBack()}
+                      className="text-theme-text-muted hover:text-gold-500 px-2.5 py-1.5 rounded-lg hover:bg-surface-750 transition-colors flex items-center gap-1 text-xs font-extrabold cursor-pointer"
+                    >
+                      <ArrowLeft size={15} />
+                      <span className="hidden sm:inline">Back</span>
+                    </button>
+
+                    {/* Mobile / Tablet Top-Right Settings Toggler Button */}
+                    <button
+                      type="button"
+                      onClick={() => setIsActionsMenuOpen(prev => !prev)}
+                      className="lg:hidden flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gold-500 hover:bg-gold-600 text-black font-black text-xs shadow-md transition-all cursor-pointer"
+                      title="Open Print Settings"
+                    >
+                      <Settings size={15} className={`transition-transform duration-300 ${isActionsMenuOpen ? 'rotate-90' : ''}`} />
+                      <span>Settings</span>
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+                    <button onClick={() => step > 1 ? setStep(step - 1) : onBack()} className="text-theme-text-muted hover:text-gold-500 p-1 sm:p-2 transition-colors flex items-center gap-0.5 sm:gap-1 group">
+                      <ArrowLeft size={16} className="sm:w-5 sm:h-5 group-hover:-translate-x-1 transition-transform" />
+                      <span className="text-[9px] sm:text-xs font-black uppercase tracking-widest hidden sm:inline">Back</span>
+                    </button>
+                    <button onClick={onBack} title="Dashboard" className="hidden md:block text-theme-text-muted hover:text-gold-500 p-2 hover:bg-surface-700 rounded-lg transition-all"><Home size={18} /></button>
+                  </div>
+
+                  <div className="flex-grow min-w-0 flex items-center justify-center">
+                    <nav className="flex items-center w-full max-w-2xl">
+                      {STEPS_INFO.map((s, idx) => (
+                        <React.Fragment key={s.num}>
+                          <div className="flex flex-col items-center group relative">
+                            <div className={`w-6 h-6 sm:w-8 sm:h-8 rounded-full flex items-center justify-center font-bold text-[9px] sm:text-xs transition-all duration-500 border-2 ${step === s.num ? 'bg-gold-500 text-black border-gold-500 scale-110 shadow-[0_0_15px_rgba(245,158,11,0.4)] z-10' : step > s.num ? 'bg-gold-500/20 text-gold-500 border-gold-500/60' : 'bg-surface-800 text-theme-text-muted border-surface-700'}`}>
+                              {step > s.num ? <Check size={12} strokeWidth={4} /> : s.num}
+                            </div>
+                            <span className={`absolute -bottom-6 text-[7px] sm:text-[9px] font-black uppercase tracking-tighter sm:tracking-widest whitespace-nowrap transition-colors duration-300 ${step === s.num ? 'text-gold-500' : 'text-theme-text-muted'}`}>{s.label}</span>
+                          </div>
+                          {idx < STEPS_INFO.length - 1 && (
+                            <div className="flex-1 h-[1.5px] bg-surface-700 mx-1 sm:mx-2 relative overflow-hidden">
+                              <div className="absolute inset-0 bg-gold-500 transition-all duration-700 ease-in-out" style={{ transform: `translateX(${step > s.num ? '0%' : '-100%'})` }} />
+                            </div>
+                          )}
+                        </React.Fragment>
+                      ))}
+                    </nav>
+                  </div>
+
+                  <div className="min-w-[40px] sm:min-w-[120px] flex items-center justify-end gap-2">
+                     {!isUserAdmin && !initialPaper && (
+                       <span className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#FBF9F5] border border-[#E6D5B8] text-[10px] font-bold text-[#9E763B] whitespace-nowrap">
+                         <span>
+                           {currentAccessEval.subscription.status === 'paid' ? 'Paid' : 'Demo'}:{' '}
+                           {currentAccessEval.dailyUsed}/{currentAccessEval.dailyLimit > 0 ? currentAccessEval.dailyLimit : '∞'} today
+                         </span>
                        </span>
-                     </span>
-                   )}
-                   { (step >= 3 && step <= 5) && (
-                     <Button onClick={handleNext} disabled={(step === 3 && selectedChapters.length === 0) || (step === 4 && !selectedPatternId) || (step === 5 && totalSelectedCount === 0)} className="!w-auto py-1.5 px-3 sm:px-5 flex items-center text-[10px] sm:text-xs h-8 sm:h-9">
-                       <span className="hidden sm:inline mr-1">Next</span> <ChevronRight size={14} />
-                     </Button>
-                   )}
-                   { step === 6 && (
-                      <Button onClick={handleNext} disabled={isVerifyingQuota} className="!w-auto py-1.5 px-3 sm:px-5 flex items-center text-[10px] sm:text-xs h-8 sm:h-9">
-                        {isVerifyingQuota ? 'Checking...' : 'Preview'} <ChevronRight size={14} className="ml-1" />
-                      </Button>
-                   )}
-                </div>
+                     )}
+                     { (step >= 3 && step <= 5) && (
+                       <Button onClick={handleNext} disabled={(step === 3 && selectedChapters.length === 0) || (step === 4 && !selectedPatternId) || (step === 5 && totalSelectedCount === 0)} className="!w-auto py-1.5 px-3 sm:px-5 flex items-center text-[10px] sm:text-xs h-8 sm:h-9">
+                         <span className="hidden sm:inline mr-1">Next</span> <ChevronRight size={14} />
+                       </Button>
+                     )}
+                     { step === 6 && (
+                        <Button onClick={handleNext} disabled={isVerifyingQuota} className="!w-auto py-1.5 px-3 sm:px-5 flex items-center text-[10px] sm:text-xs h-8 sm:h-9">
+                          {isVerifyingQuota ? 'Checking...' : 'Preview'} <ChevronRight size={14} className="ml-1" />
+                        </Button>
+                     )}
+                  </div>
+                </>
               )}
           </div>
       </header>
 
-      <main className={`flex-grow ${step === 5 ? 'max-w-none w-full px-2 sm:px-4 lg:px-6 py-2' : step === 7 && papersPerSheet === 2 ? 'max-w-7xl px-3 sm:px-6 py-4 sm:py-6' : `${step <= 2 ? 'max-w-6xl' : 'max-w-4xl'} px-4 py-8 sm:py-12`} mx-auto w-full print:p-0`}>
+      <main className={`flex-grow ${step === 5 ? 'max-w-none w-full px-2 sm:px-4 lg:px-6 py-2' : step === 7 ? 'max-w-[1460px] px-2 sm:px-4 lg:px-6 py-3 sm:py-4 lg:h-[calc(100vh-72px)] lg:overflow-hidden print:h-auto print:overflow-visible' : `${step <= 2 ? 'max-w-6xl' : 'max-w-4xl'} px-4 py-8 sm:py-12`} mx-auto w-full print:p-0`}>
           {step === 1 && (
             <div className="animate-fadeIn grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-6 max-w-5xl mx-auto justify-items-center">
               {CLASSES.map((cls, idx) => {
@@ -2453,6 +2265,23 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                             <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md bg-gold-500/10 border border-gold-500/30 text-[10px] font-bold text-[#94703C] whitespace-nowrap">
                               {selectedSubject} • {selectedClass}
                             </span>
+                            <div className="inline-flex items-center bg-surface-900 border border-surface-700 rounded-lg p-0.5">
+                              {(['English', 'Urdu', 'Both'] as const).map(m => (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  onClick={() => setSelectedMedium(m)}
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase transition-all cursor-pointer ${
+                                    selectedMedium === m
+                                      ? 'bg-gold-500 text-black shadow-2xs'
+                                      : 'text-theme-text-muted hover:text-theme-text-main'
+                                  }`}
+                                  title={`Show ${m} MCQ Options & Text`}
+                                >
+                                  {m === 'English' ? 'Eng' : m}
+                                </button>
+                              ))}
+                            </div>
                           </div>
 
                           <div className="flex items-center gap-1.5 sm:gap-2">
@@ -2726,44 +2555,434 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
             </div>
           )}
 
-          {step === 7 && (
-            <div className="animate-fadeIn space-y-4 h-full flex flex-col relative pb-8">
-               <div className="bg-surface-800 p-1.5 sm:p-8 rounded-xl border border-surface-700 flex-grow print:p-0 print:bg-white print:border-none">
-                  <div
-                    ref={previewOuterRef}
-                    className="a4-preview-outer w-full mx-auto relative overflow-hidden print:overflow-visible"
-                    style={{
-                      maxWidth: papersPerSheet === 2 ? '1123px' : '794px',
-                      height: scaledHeight ? `${scaledHeight}px` : 'auto'
-                    }}
-                  >
-                    <div
-                      ref={previewScalerRef}
-                      className={`a4-preview-scaler mx-auto ${papersPerSheet === 2 ? '' : 'shadow-2xl'} print:shadow-none transition-transform relative group/paper`}
-                      style={{
-                        width: papersPerSheet === 2 ? '1123px' : '794px',
-                        minHeight: 'auto',
-                        color: '#000000',
-                        backgroundColor: papersPerSheet === 2 ? 'transparent' : '#ffffff',
-                        transform: previewScale < 1 ? `scale(${previewScale})` : 'none',
-                        transformOrigin: 'top left'
-                      }}
-                    >
-                       <PrintablePaper 
-                         instituteProfile={user.instituteProfile} classLevel={selectedClass} subject={selectedSubject} 
-                         totalMarks={effectiveSections.reduce((acc, s) => acc + (s.attemptCount * s.marksPerQuestion), 0)} 
-                         sections={effectiveSections} questions={getSelectedQuestions()} layoutMode={papersPerSheet} papersPerSheet={papersPerSheet} medium={selectedMedium} showAnswerKey={showAnswerKey}
-                         baseFontSize={fontSize} lineSpacing={lineSpacing} timeAllowed={paperTime} paperCode={paperCode}
-                         chaptersDisplay={getChaptersDisplay()} headerStyle={headerStyle}
-                         pageBreakAfterMCQ={pageBreakAfterMCQ}
-                         bubbleSheetPosition={bubbleSheetPosition}
-                         watermarkOpacity={watermarkOpacity}
-                       />
+          {step === 7 && (() => {
+            const renderPrintSettingsCard = (isMobileDrawer: boolean = false) => (
+              <div className={`bg-surface-800 border border-surface-700 h-full flex flex-col ${isMobileDrawer ? '' : 'rounded-2xl shadow-xl overflow-hidden'}`}>
+                {/* Top App-Theme Banner: Print Settings */}
+                <div className="bg-[#FBF6EE] border-b border-[#E6D5B8] px-5 py-4 flex items-center justify-between shrink-0">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-gold-500/15 border border-gold-500/30 flex items-center justify-center text-gold-600 shrink-0">
+                      <Settings size={22} />
+                    </div>
+                    <div>
+                      <h3 className="text-base sm:text-lg font-black tracking-tight leading-none text-theme-text-main">Print Settings</h3>
+                      <p className="text-xs text-[#94703C] font-semibold mt-1">Customize your paper</p>
                     </div>
                   </div>
-               </div>
-            </div>
-          )}
+                  {isMobileDrawer && (
+                    <button
+                      type="button"
+                      onClick={() => setIsActionsMenuOpen(false)}
+                      className="w-8 h-8 rounded-lg bg-gold-500/10 hover:bg-gold-500/20 text-gold-700 flex items-center justify-center transition-colors cursor-pointer"
+                      title="Close Settings"
+                    >
+                      <X size={18} />
+                    </button>
+                  )}
+                </div>
+
+                {/* Settings Body (Independently Scrollable) */}
+                <div className="p-4 sm:p-5 space-y-5 text-theme-text-main flex-1 overflow-y-auto custom-scrollbar">
+                  {/* 1. Typography Section */}
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-2.5 pb-1.5 border-b border-surface-700">
+                      <span className="w-7 h-7 rounded-lg bg-[#FBF6EE] border border-[#E6D5B8] text-gold-600 font-black text-xs flex items-center justify-center shrink-0">
+                        Aa
+                      </span>
+                      <h4 className="font-extrabold text-sm text-theme-text-main tracking-tight">Typography</h4>
+                    </div>
+
+                    {/* Font Size */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-theme-text-muted">Font Size</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setFontSize(prev => Math.max(8, prev - 1))}
+                          disabled={fontSize <= 8}
+                          className="w-7 h-7 rounded-full border border-surface-700 bg-surface-900 hover:bg-[#FBF6EE] hover:border-gold-400 text-theme-text-main font-black text-sm flex items-center justify-center transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer select-none"
+                          title="Decrease Font Size (-)"
+                        >
+                          -
+                        </button>
+                        <span className="px-3 py-1 rounded-lg bg-[#FBF6EE] border border-[#E6D5B8] text-[#94703C] font-black text-xs min-w-[60px] text-center select-none">
+                          {fontSize} px
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setFontSize(prev => Math.min(20, prev + 1))}
+                          disabled={fontSize >= 20}
+                          className="w-7 h-7 rounded-full border border-[#E6D5B8] bg-[#FBF6EE] hover:bg-gold-500 hover:text-black text-gold-700 font-black text-sm flex items-center justify-center transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer select-none"
+                          title="Increase Font Size (+)"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Line Spacing */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-theme-text-muted">Line Spacing</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setLineSpacing(prev => Math.max(-10, prev - 1))}
+                          disabled={lineSpacing <= -10}
+                          className="w-7 h-7 rounded-full border border-surface-700 bg-surface-900 hover:bg-[#FBF6EE] hover:border-gold-400 text-theme-text-main font-black text-sm flex items-center justify-center transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer select-none"
+                          title="Decrease Line Spacing (-)"
+                        >
+                          -
+                        </button>
+                        <span className="px-3 py-1 rounded-lg bg-[#FBF6EE] border border-[#E6D5B8] text-[#94703C] font-black text-xs min-w-[60px] text-center select-none">
+                          {lineSpacing}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setLineSpacing(prev => Math.min(10, prev + 1))}
+                          disabled={lineSpacing >= 10}
+                          className="w-7 h-7 rounded-full border border-[#E6D5B8] bg-[#FBF6EE] hover:bg-gold-500 hover:text-black text-gold-700 font-black text-sm flex items-center justify-center transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer select-none"
+                          title="Increase Line Spacing (+)"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 2. Page Layout Section */}
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-2.5 pb-1.5 border-b border-surface-700">
+                      <span className="w-7 h-7 rounded-lg bg-[#FBF6EE] border border-[#E6D5B8] text-gold-600 flex items-center justify-center shrink-0">
+                        <Layout size={15} />
+                      </span>
+                      <h4 className="font-extrabold text-sm text-theme-text-main tracking-tight">Page Layout</h4>
+                    </div>
+
+                    {/* Medium Selector */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-theme-text-muted">Medium</span>
+                      <select
+                        value={selectedMedium}
+                        onChange={(e) => setSelectedMedium(e.target.value as 'English' | 'Urdu' | 'Both')}
+                        className="bg-surface-900 border border-surface-700 hover:border-gold-500 text-theme-text-main text-xs font-bold rounded-lg px-2.5 py-1.5 outline-none focus:ring-2 focus:ring-gold-500/30 transition-all cursor-pointer min-w-[140px]"
+                        title="Select Paper Medium"
+                      >
+                        <option value="English">English Only</option>
+                        <option value="Urdu">Urdu Only</option>
+                        <option value="Both">Both (Eng + Urdu)</option>
+                      </select>
+                    </div>
+
+                    {/* Header Style */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-theme-text-muted">Header Style</span>
+                      <select
+                        value={headerStyle}
+                        onChange={(e) => handleHeaderStyleChange(e.target.value as any)}
+                        className="bg-surface-900 border border-surface-700 hover:border-gold-500 text-theme-text-main text-xs font-bold rounded-lg px-2.5 py-1.5 outline-none focus:ring-2 focus:ring-gold-500/30 transition-all cursor-pointer min-w-[140px]"
+                        title="Select Paper Header Style"
+                      >
+                        <option value="default">Default Header</option>
+                        <option value="sba">SBA Header</option>
+                        <option value="layout3">Layout 3</option>
+                        <option value="layout4">Layout 4</option>
+                        <option value="layout5">Layout 5</option>
+                        <option value="layout6">Layout 6</option>
+                        <option value="layout7">Layout 7</option>
+                        <option value="layout8">Layout 8</option>
+                      </select>
+                    </div>
+
+                    {/* Pages Per Sheet */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-theme-text-muted">Pages Per Sheet</span>
+                      <select
+                        value={papersPerSheet}
+                        onChange={(e) => setPapersPerSheet(Number(e.target.value) as 1 | 2)}
+                        className="bg-surface-900 border border-surface-700 hover:border-gold-500 text-theme-text-main text-xs font-bold rounded-lg px-2.5 py-1.5 outline-none focus:ring-2 focus:ring-gold-500/30 transition-all cursor-pointer min-w-[140px]"
+                        title="Select Pages Per Sheet"
+                      >
+                        <option value={1}>1 Page / Sheet</option>
+                        <option value={2}>2 Pages / Sheet</option>
+                      </select>
+                    </div>
+
+                    {/* Page Break after MCQs */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-theme-text-muted">Page Break after MCQs</span>
+                      <button
+                        type="button"
+                        onClick={() => setPageBreakAfterMCQ(!pageBreakAfterMCQ)}
+                        className={`relative inline-flex items-center h-7 rounded-full px-2 transition-colors cursor-pointer select-none border ${
+                          pageBreakAfterMCQ
+                            ? 'bg-gold-500 border-gold-600 text-black'
+                            : 'bg-surface-900 border-surface-700 text-theme-text-muted'
+                        } min-w-[68px] justify-between`}
+                        title="Toggle Page Break After MCQs"
+                      >
+                        {pageBreakAfterMCQ ? (
+                          <>
+                            <span className="text-[10px] font-black uppercase pl-1">ON</span>
+                            <span className="w-4 h-4 rounded-full bg-white shadow-xs" />
+                          </>
+                        ) : (
+                          <>
+                            <span className="w-4 h-4 rounded-full bg-surface-600 shadow-xs" />
+                            <span className="text-[10px] font-black uppercase pr-1">OFF</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    {/* Question Outline / Border */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-theme-text-muted">Question Outline</span>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleQuestionBorder(!showQuestionBorder)}
+                        className={`relative inline-flex items-center h-7 rounded-full px-2 transition-colors cursor-pointer select-none border ${
+                          showQuestionBorder
+                            ? 'bg-gold-500 border-gold-600 text-black'
+                            : 'bg-surface-900 border-surface-700 text-theme-text-muted'
+                        } min-w-[68px] justify-between`}
+                        title="Toggle Question Outline / Border"
+                      >
+                        {showQuestionBorder ? (
+                          <>
+                            <span className="text-[10px] font-black uppercase pl-1">ON</span>
+                            <span className="w-4 h-4 rounded-full bg-white shadow-xs" />
+                          </>
+                        ) : (
+                          <>
+                            <span className="w-4 h-4 rounded-full bg-surface-600 shadow-xs" />
+                            <span className="text-[10px] font-black uppercase pr-1">OFF</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 3. MCQ & Appearance Section */}
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-2.5 pb-1.5 border-b border-surface-700">
+                      <span className="w-7 h-7 rounded-lg bg-[#FBF6EE] border border-[#E6D5B8] text-gold-600 flex items-center justify-center shrink-0">
+                        <CheckCircle size={15} />
+                      </span>
+                      <h4 className="font-extrabold text-sm text-theme-text-main tracking-tight">MCQ & Appearance</h4>
+                    </div>
+
+                    {/* Bubble Sheet */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-theme-text-muted">Bubble Sheet</span>
+                      <select
+                        value={bubbleSheetPosition}
+                        onChange={(e) => setBubbleSheetPosition(e.target.value as BubbleSheetPosition)}
+                        className="bg-surface-900 border border-surface-700 hover:border-gold-500 text-theme-text-main text-xs font-bold rounded-lg px-2.5 py-1.5 outline-none focus:ring-2 focus:ring-gold-500/30 transition-all cursor-pointer min-w-[140px]"
+                        title="Select MCQ Bubble Sheet Position"
+                      >
+                        <option value="above_mcq">Above MCQs</option>
+                        <option value="below_mcq">Below MCQs</option>
+                        <option value="paper_end">End of Paper</option>
+                        <option value="none">Off / Hide</option>
+                      </select>
+                    </div>
+
+                    {/* Background Logo */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-theme-text-muted">Background Logo</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setWatermarkOpacity(prev => Math.max(0, prev - 1))}
+                          disabled={watermarkOpacity <= 0}
+                          className="w-7 h-7 rounded-full border border-surface-700 bg-surface-900 hover:bg-[#FBF6EE] hover:border-gold-400 text-theme-text-main font-black text-sm flex items-center justify-center transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer select-none"
+                          title="Decrease Watermark Opacity (-)"
+                        >
+                          -
+                        </button>
+                        <span className="px-3 py-1 rounded-lg bg-[#FBF6EE] border border-[#E6D5B8] text-[#94703C] font-black text-xs min-w-[60px] text-center select-none">
+                          {watermarkOpacity} / 10
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setWatermarkOpacity(prev => Math.min(10, prev + 1))}
+                          disabled={watermarkOpacity >= 10}
+                          className="w-7 h-7 rounded-full border border-[#E6D5B8] bg-[#FBF6EE] hover:bg-gold-500 hover:text-black text-gold-700 font-black text-sm flex items-center justify-center transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer select-none"
+                          title="Increase Watermark Opacity (+)"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 4. Answer Key Section */}
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-2.5 pb-1.5 border-b border-surface-700">
+                      <span className="w-7 h-7 rounded-lg bg-[#FBF6EE] border border-[#E6D5B8] text-gold-600 flex items-center justify-center shrink-0">
+                        <Key size={15} />
+                      </span>
+                      <h4 className="font-extrabold text-sm text-theme-text-main tracking-tight">Answer Key</h4>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-theme-text-muted">Answer Key</span>
+                      <select
+                        value={showAnswerKey ? 'visible' : 'hidden'}
+                        onChange={(e) => setShowAnswerKey(e.target.value === 'visible')}
+                        className="bg-surface-900 border border-surface-700 hover:border-gold-500 text-theme-text-main text-xs font-bold rounded-lg px-2.5 py-1.5 outline-none focus:ring-2 focus:ring-gold-500/30 transition-all cursor-pointer min-w-[140px]"
+                      >
+                        <option value="hidden">Hidden</option>
+                        <option value="visible">Visible</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* 5. Action Buttons */}
+                  <div className="pt-2 space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={handlePrint}
+                      disabled={isSavingPaper || isDownloadingPdf}
+                      className="w-full py-3 px-4 rounded-xl bg-gold-500 hover:bg-gold-400 text-black font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md transition-all disabled:opacity-50 cursor-pointer"
+                    >
+                      <Printer size={16} />
+                      <span>PRINT PAPER</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleDownloadPdf}
+                      disabled={isDownloadingPdf || isSavingPaper}
+                      className="w-full py-2.5 px-4 rounded-xl bg-[#FBF6EE] hover:bg-[#F5EAD8] text-[#94703C] border border-[#E6D5B8] font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all disabled:opacity-50 cursor-pointer"
+                    >
+                      <FileDown size={16} className={isDownloadingPdf ? 'animate-bounce' : ''} />
+                      <span>{isDownloadingPdf ? 'PREPARING PDF...' : 'DOWNLOAD PDF'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsActionsMenuOpen(false);
+                        executeSave(true);
+                      }}
+                      disabled={isSavingPaper}
+                      className="w-full py-2.5 px-4 rounded-xl bg-surface-900 hover:bg-[#FBF6EE] text-theme-text-main hover:text-[#94703C] border border-surface-700 hover:border-[#E6D5B8] font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all disabled:opacity-50 cursor-pointer"
+                    >
+                      <Save size={16} className={`text-gold-600 ${isSavingPaper ? 'animate-spin' : ''}`} />
+                      <span>{isSavingPaper ? 'SAVING...' : (savedPaperId || initialPaper ? 'UPDATE PAPER' : 'SAVE PAPER')}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+
+            return (
+              <div className="animate-fadeIn w-full pb-8 lg:pb-0 lg:h-full print:h-auto print:pb-0">
+                <div className="flex flex-col lg:flex-row items-start lg:items-stretch gap-4 lg:gap-6 w-full lg:h-full print:h-auto">
+                  {/* LEFT SIDE: Paper Preview Area (Independently Scrollable) */}
+                  <div className="flex-1 min-w-0 w-full lg:h-full flex flex-col bg-surface-800 rounded-2xl border border-surface-700 shadow-lg overflow-hidden print:p-0 print:bg-white print:border-none print:shadow-none print:h-auto print:overflow-visible">
+                    {/* Preview Top Toolbar Bar (hidden in print) */}
+                    <div className="bg-[#FBF9F5] border-b border-surface-700 px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2 shrink-0 print:hidden">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-surface-700 text-theme-text-main text-xs font-bold shadow-2xs">
+                          <Search size={13} className="text-gold-600" />
+                          <span>{Math.round(previewScale * 100)}%</span>
+                        </span>
+                        <span className="hidden sm:inline text-xs font-bold text-theme-text-muted truncate">
+                          {selectedClass} • {selectedSubject}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-extrabold text-[#94703C] bg-[#FBF6EE] border border-[#E6D5B8] px-3 py-1 rounded-lg shadow-2xs">
+                          {papersPerSheet === 2 ? '2 Pages / Sheet' : '1 Page / Sheet'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setIsActionsMenuOpen(true)}
+                          className="lg:hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-gold-500 hover:bg-gold-600 text-black text-xs font-black shadow-xs cursor-pointer"
+                        >
+                          <Settings size={13} />
+                          <span>Settings</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Scaled A4 Paper Container (Independently Scrollable on Desktop) */}
+                    <div className="flex-1 lg:overflow-y-auto custom-scrollbar p-1.5 sm:p-6 bg-surface-900/60 print:p-0 print:bg-white print:overflow-visible">
+                      <div
+                        ref={previewOuterRef}
+                        className="a4-preview-outer w-full mx-auto relative overflow-hidden print:overflow-visible"
+                        style={{
+                          maxWidth: papersPerSheet === 2 ? '1123px' : '794px',
+                          height: scaledHeight ? `${scaledHeight}px` : 'auto'
+                        }}
+                      >
+                        <div
+                          ref={previewScalerRef}
+                          className={`a4-preview-scaler mx-auto ${papersPerSheet === 2 ? '' : 'shadow-2xl'} print:shadow-none transition-transform relative group/paper`}
+                          style={{
+                            width: papersPerSheet === 2 ? '1123px' : '794px',
+                            minHeight: 'auto',
+                            color: '#000000',
+                            backgroundColor: papersPerSheet === 2 ? 'transparent' : '#ffffff',
+                            transform: previewScale < 1 ? `scale(${previewScale})` : 'none',
+                            transformOrigin: 'top left'
+                          }}
+                        >
+                          <PrintablePaper
+                            instituteProfile={user.instituteProfile}
+                            classLevel={selectedClass}
+                            subject={selectedSubject}
+                            totalMarks={effectiveSections.reduce((acc, s) => acc + (s.attemptCount * s.marksPerQuestion), 0)}
+                            sections={effectiveSections}
+                            questions={getSelectedQuestions()}
+                            layoutMode={papersPerSheet}
+                            papersPerSheet={papersPerSheet}
+                            medium={selectedMedium}
+                            showAnswerKey={showAnswerKey}
+                            baseFontSize={fontSize}
+                            lineSpacing={lineSpacing}
+                            timeAllowed={paperTime}
+                            paperCode={paperCode}
+                            chaptersDisplay={getChaptersDisplay()}
+                            headerStyle={headerStyle}
+                            pageBreakAfterMCQ={pageBreakAfterMCQ}
+                            bubbleSheetPosition={bubbleSheetPosition}
+                            watermarkOpacity={watermarkOpacity}
+                            isPaidUser={isUserAdmin || currentAccessEval.subscription.status === 'paid' || user.subscription?.status === 'paid'}
+                            showQuestionBorder={showQuestionBorder}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* RIGHT SIDE: Print Settings Sidebar (Independently Scrollable on Desktop) */}
+                  <aside className="hidden lg:flex lg:flex-col w-[330px] xl:w-[360px] shrink-0 lg:h-full print:hidden">
+                    {renderPrintSettingsCard(false)}
+                  </aside>
+                </div>
+
+                {/* MOBILE / TABLET RIGHT-SIDE DRAWER (Opened via top-right Settings toggler) */}
+                {isActionsMenuOpen && (
+                  <div className="lg:hidden fixed inset-0 z-[200] flex justify-end print:hidden animate-fadeIn">
+                    <div
+                      className="fixed inset-0 bg-black/50 backdrop-blur-xs"
+                      onClick={() => setIsActionsMenuOpen(false)}
+                    />
+                    <div
+                      ref={actionsMenuRef}
+                      className="relative z-10 w-[330px] max-w-[88vw] h-full bg-surface-800 shadow-2xl overflow-hidden"
+                    >
+                      {renderPrintSettingsCard(true)}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
       </main>
 
       {/* Save / Action Toast Notification */}
