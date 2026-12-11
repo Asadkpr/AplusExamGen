@@ -15,7 +15,16 @@ import {
 } from '../services/questionTypeService';
 import {
   is10thEnglishClass,
-  ENGLISH_10TH_ALLOWED_TYPES
+  is11thEnglishClass,
+  is12thEnglishClass,
+  is4thTo8thEnglishClass,
+  isMcqSectionType,
+  ENGLISH_10TH_ALLOWED_TYPES,
+  ENGLISH_11TH_ALLOWED_TYPES,
+  ENGLISH_11TH_MCQ_SUBTYPES,
+  ENGLISH_12TH_ALLOWED_TYPES,
+  ENGLISH_12TH_MCQ_SUBTYPES,
+  ENGLISH_4TH_TO_8TH_ALLOWED_TYPES
 } from '../services/punjabEnglishBoardPatterns';
 import { useBackHandler, pushBackGuard } from '../services/backNavigationService';
 import { Button } from './Button';
@@ -47,14 +56,17 @@ export const ENGLISH_SUBTYPE_INSTRUCTIONS: Record<string, string> = {
   'Verb': 'Choose the correct form of verb and fill up the bubbles.',
   'Spelling': 'Choose the word with correct spellings and fill up the bubbles.',
   'Meaning': 'Choose the correct meanings of the underlined words and fill up the bubbles.',
-  'Grammar': 'Choose the correct option according to grammar and fill up the bubbles.'
+  'Antonym': 'Choose the correct antonyms of the underlined words and fill up the bubbles.',
+  'Preposition': 'Choose the right option of the appropriate prepositions and fill up the bubbles.',
+  'Grammar': 'Choose the correct option according to grammar and fill up the bubbles.',
+  'MCQ': 'Choose the right option for the following statements and fill up the bubbles.'
 };
 
 export const SECTION_HEADINGS = ['None', 'SECTION – I', 'SECTION – II', 'SECTION – III', 'OBJECTIVE PART', 'SUBJECTIVE PART'];
 
 export const getAutoSectionHeading = (type: string): string => {
   const upper = (type || '').toUpperCase().trim();
-  if (upper === 'MCQ') return 'SECTION – I';
+  if (isMcqSectionType(upper)) return 'SECTION – I';
   if (upper === 'SHORT') return 'SECTION – II';
   if (upper === 'LONG') return 'SECTION – III';
   return 'None';
@@ -71,7 +83,7 @@ export const getSectionTagStyles = (type: string) => {
   }
   
   // 🔹 OBJECTIVE / GRAMMAR (BLUE)
-  if (upper === 'MCQ' || ['VERB', 'SPELLING', 'MEANING', 'GRAMMAR', 'SYNONYM'].some(t => upper.includes(t))) {
+  if (isMcqSectionType(upper) || ['VERB', 'SPELLING', 'MEANING', 'ANTONYM', 'PREPOSITION', 'GRAMMAR', 'SYNONYM'].some(t => upper.includes(t))) {
     return 'bg-blue-500/20 text-blue-600 border-blue-500/40 ring-blue-500/10 [.light-theme_&]:bg-blue-100 [.light-theme_&]:text-blue-700 [.light-theme_&]:border-blue-200';
   }
   
@@ -96,7 +108,7 @@ export const getSectionTagStyles = (type: string) => {
   }
   
   // 🔹 COMPREHENSION / ANALYSIS (CYAN)
-  if (['TRANSLATE', 'SUMMARY', 'PARAPHRASE', 'PASSAGE', 'VOICE', 'COMPREHENSION'].some(t => upper.includes(t))) {
+  if (['TRANSLATE', 'SUMMARY', 'PARAPHRASE', 'PASSAGE', 'VOICE', 'COMPREHENSION', 'CRITICAL'].some(t => upper.includes(t))) {
     return 'bg-cyan-500/20 text-cyan-600 border-cyan-500/40 ring-cyan-500/10 [.light-theme_&]:bg-cyan-100 [.light-theme_&]:text-cyan-700 [.light-theme_&]:border-cyan-200';
   }
   
@@ -326,10 +338,14 @@ export const getAutoTitle = (type: string, count: number, marks: number, index: 
   const upperType = type.toUpperCase();
 
   if (isEnglish) {
-    if (upperType === 'MCQ') {
+    if (isMcqSectionType(upperType)) {
       baseTitle = "Choose the correct option from the following.";
     } else if (upperType === 'SHORT') {
       baseTitle = `Write short answers to any ${count} questions.`;
+    } else if (upperType === 'SHORT-POETRY') {
+      baseTitle = `Answer (in 3-5 lines) any ${count} of the following questions from Book-III (Poems).`;
+    } else if (upperType === 'SHORT-DRAMA') {
+      baseTitle = `Answer (in 3-5 lines) any ${count} of the following questions from Book-III (One-Act Plays).`;
     } else if (upperType === 'LONG') {
       baseTitle = `Answer the following long questions.`;
     } else {
@@ -337,7 +353,7 @@ export const getAutoTitle = (type: string, count: number, marks: number, index: 
       baseTitle = suggestions[0] || type;
     }
   } else {
-    if (upperType === 'MCQ') {
+    if (isMcqSectionType(upperType)) {
       baseTitle = isUrduType ? "تمام سوالات کے جوابات دیں" : "Attempt all. Circle the correct answer";
     } else if (upperType === 'SHORT') {
       baseTitle = isUrduType ? `کوئی سے ${count} مختصر سوالات کے جوابات دیں` : `Write short answers to any ${count} questions.`;
@@ -370,7 +386,7 @@ export const getAutoUrduTitle = (type: string, count: number, marks: number, ind
   const upperType = type.toUpperCase();
   let baseTitle = '';
 
-  if (upperType === 'MCQ') {
+  if (isMcqSectionType(upperType)) {
     baseTitle = "درست جواب کے گرد دائرہ لگائیں۔";
   } else if (upperType === 'SHORT') {
     baseTitle = `کوئی سے ${count} مختصر سوالات کے جوابات دیں۔`;
@@ -476,14 +492,21 @@ export const sortSectionsByStandardSequence = (
 
 export const TYPE_TITLE_MAPPING: Record<string, string[]> = {
   'MCQ': ['Attempt all. Circle the correct answer', 'Choose the correct option', 'Circle the Correct Answer', 'Objective Part'],
+  'MCQs': ['Choose the right option and fill up the bubbles.', 'Attempt all. Circle the correct answer', 'Objective Part'],
   'Verb': ['Choose the correct form of verb and fill up the bubbles.'],
   'Spelling': ['Choose the word with correct spellings and fill up the bubbles.'],
   'Meaning': ['Choose the correct meanings of the underlined words and fill up the bubbles.'],
+  'Antonym': ['Choose the correct antonyms of the underlined words and fill up the bubbles.'],
+  'Preposition': ['Choose the right option of the appropriate prepositions and fill up the bubbles.'],
   'Grammar': ['Choose the correct option according to grammar and fill up the bubbles.'],
   'Short': ['Write short answers to any (?) questions.', 'Section I: Short Answers', 'Answer any (?) questions.'],
+  'SHORT-prose': ['Write short answers (in 3-5 lines) to any (?) questions from Prose.', 'Answer any (?) questions.'],
+  'SHORT-Drama': ['Write short answers (in 3-5 lines) to any (?) questions from Drama.', 'Answer any (?) questions.'],
+  'SHORT-Novel': ['Write short answers (in 3-5 lines) to any (?) questions from the Novel.', 'Answer any (?) questions.'],
+  'Critical Appreciation': ['Write a Critical Appreciation of the following.', 'Critical Appreciation'],
   'Long': ['Detailed Answers', 'Attempt any (?) questions.', 'Section II: Descriptive'],
   'Numerical': ['Solve the numericals', 'Mathematical Problems', 'Solve problems'],
-  'Translate': ['Translate into Urdu', 'Urdu Translation', 'Translation (Eng to Urdu)'],
+  'Translate': ['Translate the following passage into English.', 'Translate into Urdu', 'Urdu Translation', 'Translation (Eng to Urdu)'],
   'Translation': ['Translate the following paragraph into Urdu.', 'Translate into Urdu', 'Translation (Eng to Urdu)'],
   'Summary': ['Write a Summary of the poem.', 'Summary of the poem', 'Write the Summary'],
   'Paraphrase': ['Paraphrase the following lines.', 'Paraphrase', 'Lines Paraphrasing'],
@@ -808,6 +831,9 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
     const patternClass = pattern.classLevel || selectedClass;
     const patternSubject = pattern.subject || selectedSubject;
     const is10thEng = is10thEnglishClass(patternClass, patternSubject);
+    const is11thEng = is11thEnglishClass(patternClass, patternSubject);
+    const is12thEng = is12thEnglishClass(patternClass, patternSubject);
+    const is4thTo8thEng = is4thTo8thEnglishClass(patternClass, patternSubject);
     setFormData({ 
       name: pattern.name, 
       description: '', 
@@ -826,14 +852,106 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
       return exact || rawType;
     };
 
+    const normalize11thMainType = (rawType: string): string => {
+      const lower = (rawType || '').trim().toLowerCase();
+      if (lower === 'mcq' || lower === 'mcqs') return 'MCQs';
+      if (lower === 'short') return 'SHORT';
+      if (lower === 'short-poetry' || lower === 'short poetry') return 'SHORT-Poetry';
+      if (lower === 'short-drama' || lower === 'short drama') return 'SHORT-Drama';
+      if (lower === 'translate' || lower === 'translation') return 'Translation';
+      if (lower === 'pair of words' || lower === 'pairs of words') return 'Pair of Words';
+      const exact = ENGLISH_11TH_ALLOWED_TYPES.find(t => t.toLowerCase() === lower);
+      return exact || rawType;
+    };
+
+    const normalize11thSubPartType = (rawType: string, parentIsMcq: boolean): string => {
+      const lower = (rawType || '').trim().toLowerCase();
+      if (parentIsMcq) {
+        if (lower === 'grammar' || lower === 'mcq' || lower === 'mcqs') return 'MCQ';
+        const exactSub = ENGLISH_11TH_MCQ_SUBTYPES.find(t => t.toLowerCase() === lower);
+        return exactSub || rawType;
+      }
+      return normalize11thMainType(rawType);
+    };
+
+    const normalize12thMainType = (rawType: string): string => {
+      const lower = (rawType || '').trim().toLowerCase();
+      if (lower === 'mcq' || lower === 'mcqs') return 'MCQs';
+      if (lower === 'short' || lower === 'short-prose' || lower === 'short prose') return 'SHORT-prose';
+      if (lower === 'short-drama' || lower === 'short drama') return 'SHORT-Drama';
+      if (lower === 'short-novel' || lower === 'short novel') return 'SHORT-Novel';
+      if (lower === 'critical appreciation' || lower === 'critical-appreciation') return 'Critical Appreciation';
+      if (lower === 'translate' || lower === 'translation' || lower === 'translate passage to english' || lower === 'urdutranslation' || lower === 'urdu translation') return 'Translate';
+      if (lower === 'alternate' || lower === 'alternative') return 'Alternate';
+      const exact = ENGLISH_12TH_ALLOWED_TYPES.find(t => t.toLowerCase() === lower);
+      return exact || rawType;
+    };
+
+    const normalize12thSubPartType = (rawType: string, parentIsMcq: boolean): string => {
+      const lower = (rawType || '').trim().toLowerCase();
+      if (parentIsMcq) {
+        if (lower === 'synonym' || lower === 'synonyms') return 'Meaning';
+        if (lower === 'antonyms' || lower === 'opposite' || lower === 'opposites') return 'Antonym';
+        if (lower === 'prepositions') return 'Preposition';
+        const exactSub = ENGLISH_12TH_MCQ_SUBTYPES.find(t => t.toLowerCase() === lower);
+        return exactSub || rawType;
+      }
+      return normalize12thMainType(rawType);
+    };
+
+    const normalize4thTo8thType = (rawType: string): string => {
+      const lower = (rawType || '').trim().toLowerCase();
+      if (lower === 'mcq' || lower === 'mcqs') return 'MCQ';
+      if (lower === 'short' || lower === 'short questions' || lower === 'sq') return 'Short';
+      if (lower === 'translate' || lower === 'translation' || lower === 'urdutranslation' || lower === 'urdu translation') return 'Translation';
+      if (lower === 'paragraphs') return 'Paragraph';
+      const exact = ENGLISH_4TH_TO_8TH_ALLOWED_TYPES.find(t => t.toLowerCase() === lower);
+      return exact || rawType;
+    };
+
     const clonedSections: PaperPatternSection[] = JSON.parse(JSON.stringify(pattern.sections));
-    const normalizedSections = is10thEng
+    const normalizedSections = is12thEng
+      ? clonedSections.map(s => {
+          const normMain = normalize12thMainType(s.type);
+          const parentIsMcq = isMcqSectionType(normMain);
+          return {
+            ...s,
+            type: normMain,
+            subParts: s.subParts?.map(p => ({
+              ...p,
+              type: p.type ? normalize12thSubPartType(p.type, parentIsMcq) : p.type
+            }))
+          };
+        })
+      : is11thEng
+      ? clonedSections.map(s => {
+          const normMain = normalize11thMainType(s.type);
+          const parentIsMcq = isMcqSectionType(normMain);
+          return {
+            ...s,
+            type: normMain,
+            subParts: s.subParts?.map(p => ({
+              ...p,
+              type: p.type ? normalize11thSubPartType(p.type, parentIsMcq) : p.type
+            }))
+          };
+        })
+      : is10thEng
       ? clonedSections.map(s => ({
           ...s,
-          type: s.type.toUpperCase() === 'MCQ' ? 'MCQ' : normalize10thType(s.type),
+          type: isMcqSectionType(s.type) ? 'MCQ' : normalize10thType(s.type),
           subParts: s.subParts?.map(p => ({
             ...p,
             type: p.type ? normalize10thType(p.type) : p.type
+          }))
+        }))
+      : is4thTo8thEng
+      ? clonedSections.map(s => ({
+          ...s,
+          type: normalize4thTo8thType(s.type),
+          subParts: s.subParts?.map(p => ({
+            ...p,
+            type: p.type ? normalize4thTo8thType(p.type) : p.type
           }))
         }))
       : clonedSections;
@@ -865,10 +983,30 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
     const activeSubjectName = editingPattern?.subject || selectedSubject;
     const activeClassName = editingPattern?.classLevel || formData.classLevel || selectedClass;
     const is10thEng = is10thEnglishClass(activeClassName, activeSubjectName);
+    const is11thEng = is11thEnglishClass(activeClassName, activeSubjectName);
+    const is12thEng = is12thEnglishClass(activeClassName, activeSubjectName);
+    const is4thTo8thEng = is4thTo8thEnglishClass(activeClassName, activeSubjectName);
+    const unused12thType = is12thEng
+      ? ENGLISH_12TH_ALLOWED_TYPES.find(t => !sections.some(sec => sec.type.toLowerCase() === t.toLowerCase()))
+      : null;
+    const unused11thType = is11thEng
+      ? ENGLISH_11TH_ALLOWED_TYPES.find(t => !sections.some(sec => sec.type.toLowerCase() === t.toLowerCase()))
+      : null;
     const unused10thType = is10thEng
       ? ENGLISH_10TH_ALLOWED_TYPES.find(t => !sections.some(sec => sec.type.toLowerCase() === t.toLowerCase()))
       : null;
-    const type = is10thEng ? (unused10thType || ENGLISH_10TH_ALLOWED_TYPES[0]) : 'MCQ';
+    const unused4thTo8thType = is4thTo8thEng
+      ? ENGLISH_4TH_TO_8TH_ALLOWED_TYPES.find(t => !sections.some(sec => sec.type.toLowerCase() === t.toLowerCase()))
+      : null;
+    const type = is12thEng
+      ? (unused12thType || ENGLISH_12TH_ALLOWED_TYPES[0])
+      : is11thEng
+      ? (unused11thType || ENGLISH_11TH_ALLOWED_TYPES[0])
+      : is10thEng
+      ? (unused10thType || ENGLISH_10TH_ALLOWED_TYPES[0])
+      : is4thTo8thEng
+      ? (unused4thTo8thType || ENGLISH_4TH_TO_8TH_ALLOWED_TYPES[0])
+      : 'MCQ';
     const index = sections.length;
     const currentSubject = activeSubjectName.toLowerCase();
     const isEnglishSubject = currentSubject === 'english';
@@ -893,9 +1031,9 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
 
   const getMaxQuestionsForSectionType = (typeVal: string, _isEng: boolean = false): number => {
     const upper = (typeVal || '').trim().toUpperCase();
-    if (upper === 'MCQ') return 100;
+    if (isMcqSectionType(upper)) return 100;
     if (upper === 'LONG') return 20;
-    if (upper === 'SHORT') return 50;
+    if (upper === 'SHORT' || upper.startsWith('SHORT-')) return 50;
     const rank = getSectionSortRank(typeVal);
     if (rank === 1) return 100;
     if (rank === 3) return 20;
@@ -929,7 +1067,7 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
         if (field === 'type' && isEnglishSubject && value === 'Summary') {
            nextSection.subParts = [
              { id: generateId(), label: 'Write the summary of the poem.', marks: 5, type: 'Summary', specificChapters: [], questionCount: 1, attemptCount: 1 },
-             { id: generateId(), label: 'Paraphrase the following lines into simple English.', marks: 5, type: 'Paraphrase', specificChapters: [], questionCount: 1, attemptCount: 1, isAlternative: true }
+             { id: generateId(), label: 'Paraphrase the following lines into simple English with reference to the context.', marks: 5, type: 'Paraphrase', specificChapters: [], questionCount: 1, attemptCount: 1, isAlternative: true }
            ];
            nextSection.questionCount = 1;
            nextSection.attemptCount = 1;
@@ -940,25 +1078,37 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
         // 🔹 AUTO-DETECT ESSAY TYPE FOR 10TH ENGLISH (Essay OR Paragraph)
         if (field === 'type' && isEnglishSubject && value === 'Essay' && is10thEnglishClass(editingPattern?.classLevel || formData.classLevel || selectedClass, editingPattern?.subject || selectedSubject)) {
            nextSection.subParts = [
-             { id: generateId(), label: 'Write an essay of 150-200 words on any ONE (1) of the following topics.', marks: 15, type: 'Essay', specificChapters: [], questionCount: 3, attemptCount: 1 },
-             { id: generateId(), label: 'Write a paragraph of 100-150 words on any ONE (1) of the following topics.', marks: 15, type: 'Paragraph', specificChapters: [], questionCount: 3, attemptCount: 1, isAlternative: true }
+             { id: generateId(), label: '', marks: 15, type: 'Essay', specificChapters: [], questionCount: 3, attemptCount: 1, isAlternative: false },
+             { id: generateId(), label: 'Write a paragraph of 100–150 words on any ONE of the following topics.', marks: 15, type: 'Paragraph', specificChapters: [], questionCount: 3, attemptCount: 1, isAlternative: true }
            ];
            nextSection.questionCount = 1;
            nextSection.attemptCount = 1;
            nextSection.marksPerQuestion = 15;
+           nextSection.hideSubPartMarks = true;
            setExpandedSectionParts(prev => ({ ...prev, [id]: true }));
         }
 
-        // 🔹 AUTO-DETECT LETTER TYPE FOR ENGLISH (Letter OR Story OR Dialogue)
+        // 🔹 AUTO-DETECT LETTER TYPE FOR ENGLISH
         if (field === 'type' && isEnglishSubject && value === 'Letter') {
-           nextSection.subParts = [
-             { id: generateId(), label: 'Write a Letter to your friend...', marks: 8, type: 'Letter', specificChapters: [], questionCount: 1, attemptCount: 1 },
-             { id: generateId(), label: 'Write a Story on...', marks: 8, type: 'Story', specificChapters: [], questionCount: 1, attemptCount: 1, isAlternative: true },
-             { id: generateId(), label: 'Write a Dialogue between...', marks: 8, type: 'Dialogue', specificChapters: [], questionCount: 1, attemptCount: 1, isAlternative: true }
-           ];
-           nextSection.questionCount = 1;
-           nextSection.attemptCount = 1;
-           nextSection.marksPerQuestion = 8;
+           const is11thEng = is11thEnglishClass(editingPattern?.classLevel || formData.classLevel || selectedClass, editingPattern?.subject || selectedSubject);
+           if (is11thEng) {
+             nextSection.subParts = [
+               { id: generateId(), label: 'Write a Letter to...', marks: 10, type: 'Letter', specificChapters: [], questionCount: 1, attemptCount: 1 },
+               { id: generateId(), label: 'Write an Application to the Principal...', marks: 10, type: 'Application', specificChapters: [], questionCount: 1, attemptCount: 1, isAlternative: true }
+             ];
+             nextSection.questionCount = 1;
+             nextSection.attemptCount = 1;
+             nextSection.marksPerQuestion = 10;
+           } else {
+             nextSection.subParts = [
+               { id: generateId(), label: 'Write a Letter to your friend...', marks: 8, type: 'Letter', specificChapters: [], questionCount: 1, attemptCount: 1 },
+               { id: generateId(), label: 'Write a Story on...', marks: 8, type: 'Story', specificChapters: [], questionCount: 1, attemptCount: 1, isAlternative: true },
+               { id: generateId(), label: 'Write a Dialogue between...', marks: 8, type: 'Dialogue', specificChapters: [], questionCount: 1, attemptCount: 1, isAlternative: true }
+             ];
+             nextSection.questionCount = 1;
+             nextSection.attemptCount = 1;
+             nextSection.marksPerQuestion = 8;
+           }
            setExpandedSectionParts(prev => ({ ...prev, [id]: true }));
         }
 
@@ -994,11 +1144,20 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
       if (s.id !== sectionId) return s;
       const parts = [...(s.subParts || [])];
       const nextLabelChar = String.fromCharCode(97 + parts.length); // a, b, c...
-      const isEnglish = (editingPattern?.subject || selectedSubject).toLowerCase() === 'english';
-      const isMCQ = s.type.toUpperCase() === 'MCQ';
+      const activeSubj = editingPattern?.subject || selectedSubject;
+      const activeCls = editingPattern?.classLevel || formData.classLevel || selectedClass;
+      const isEnglish = activeSubj.toLowerCase() === 'english';
+      const is11thEng = is11thEnglishClass(activeCls, activeSubj);
+      const is12thEng = is12thEnglishClass(activeCls, activeSubj);
+      const isMCQ = isMcqSectionType(s.type);
 
       // 🔹 Cycle through subtypes if adding to an English MCQ section
-      let partType = isMCQ && isEnglish ? ENGLISH_MCQ_SUBTYPES[parts.length % ENGLISH_MCQ_SUBTYPES.length] : s.type;
+      const mcqSubtypesList = is12thEng
+        ? ENGLISH_12TH_MCQ_SUBTYPES
+        : is11thEng
+        ? ENGLISH_11TH_MCQ_SUBTYPES
+        : ENGLISH_MCQ_SUBTYPES;
+      let partType = isMCQ && isEnglish ? mcqSubtypesList[parts.length % mcqSubtypesList.length] : s.type;
       
       parts.push({ 
         id: generateId(), 
@@ -1032,7 +1191,7 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
       if (s.id !== sectionId) return s;
       
       const isEnglish = (editingPattern?.subject || selectedSubject).toLowerCase() === 'english';
-      const isMCQ = s.type.toUpperCase() === 'MCQ';
+      const isMCQ = isMcqSectionType(s.type);
 
       const parts = s.subParts?.map(p => {
         if (p.id !== partId) return p;
@@ -1079,7 +1238,7 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
       const parts = s.subParts?.filter(p => p.id !== partId);
       
       // 🔹 Ensure main section counts are synced after removal for MCQ
-      const isMCQ = s.type.toUpperCase() === 'MCQ';
+      const isMCQ = isMcqSectionType(s.type);
       if (isMCQ && parts) {
         const totalPartQuestions = parts.reduce((acc, p) => acc + (p.questionCount || 0), 0);
         const totalPartAttempts = parts.reduce((acc, p) => acc + (p.attemptCount || 0), 0);
@@ -1487,90 +1646,98 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
            </div>
            
            <div className="space-y-4 mb-8">
-               {sections.map((s, idx) => {
-                  const is10thEnglish = is10thEnglishClass(
-                    editingPattern?.classLevel || formData.classLevel || selectedClass,
-                    editingPattern?.subject || selectedSubject
-                  );
-                  const typesToRender = is10thEnglish
-                    ? deduplicateTypes([
-                        ...(s.type && s.type.toUpperCase() === 'MCQ' ? ['MCQ'] : []),
-                        ...ENGLISH_10TH_ALLOWED_TYPES
-                      ])
-                    : deduplicateTypes([
-                        ...(dynamicSubjectTypes.length > 0
-                          ? dynamicSubjectTypes
-                          : (isEnglishSubject ? ENGLISH_SPECIFIC_TYPES : PREDEFINED_TYPES)),
-                        ...(s.type ? [s.type] : [])
-                      ]);
-                  const matchedTypeOption = typesToRender.find(
-                    t => t.toLowerCase() === (s.type || '').trim().toLowerCase()
-                  );
-                  const isCustomType = !matchedTypeOption;
-                  const isCustomTitleMode = customTitleModes[s.id] || isCustomType;
-                  const rawSuggestions = TYPE_TITLE_MAPPING[s.type] || TYPE_TITLE_MAPPING[matchedTypeOption || ''] || [];
-                  const isExpanded = expandedSectionParts[s.id];
-                  const isEnglish = (editingPattern?.subject || selectedSubject).toLowerCase().includes('english');
-                  const isMCQ = s.type.toUpperCase() === 'MCQ';
+                {sections.map((s, idx) => {
+                   const activeCls = editingPattern?.classLevel || formData.classLevel || selectedClass;
+                   const activeSubj = editingPattern?.subject || selectedSubject;
+                   const is10thEnglish = is10thEnglishClass(activeCls, activeSubj);
+                   const is11thEnglish = is11thEnglishClass(activeCls, activeSubj);
+                   const is12thEnglish = is12thEnglishClass(activeCls, activeSubj);
+                   const is4thTo8thEnglish = is4thTo8thEnglishClass(activeCls, activeSubj);
+                   const typesToRender = is12thEnglish
+                     ? [...ENGLISH_12TH_ALLOWED_TYPES]
+                     : is11thEnglish
+                     ? [...ENGLISH_11TH_ALLOWED_TYPES]
+                     : is10thEnglish
+                     ? deduplicateTypes([
+                         ...(s.type && isMcqSectionType(s.type) ? ['MCQ'] : []),
+                         ...ENGLISH_10TH_ALLOWED_TYPES
+                       ])
+                     : is4thTo8thEnglish
+                     ? [...ENGLISH_4TH_TO_8TH_ALLOWED_TYPES]
+                     : deduplicateTypes([
+                         ...(dynamicSubjectTypes.length > 0
+                           ? dynamicSubjectTypes
+                           : (isEnglishSubject ? ENGLISH_SPECIFIC_TYPES : PREDEFINED_TYPES)),
+                         ...(s.type ? [s.type] : [])
+                       ]);
+                   const matchedTypeOption = typesToRender.find(
+                     t => t.toLowerCase() === (s.type || '').trim().toLowerCase()
+                   );
+                   const isCustomType = !matchedTypeOption;
+                   const isCustomTitleMode = customTitleModes[s.id] || isCustomType;
+                   const rawSuggestions = TYPE_TITLE_MAPPING[s.type] || TYPE_TITLE_MAPPING[matchedTypeOption || ''] || [];
+                   const isExpanded = expandedSectionParts[s.id];
+                   const isEnglish = activeSubj.toLowerCase().includes('english');
+                   const isMCQ = isMcqSectionType(s.type);
 
-                 const suggestions = rawSuggestions.map(rs => {
-                   const isUrduType = isUrdu(s.type);
-                   const clean = rs.replace('(?)', s.attemptCount.toString()).split(' (')[0];
-                   
-                   if (isUrduType) {
-                     let urduBody = clean;
-                     if (s.type.toUpperCase() === 'SHORT') urduBody = `کوئی سے ${s.attemptCount} مختصر سوالات کے جوابات دیں`;
-                     if (s.type.toUpperCase() === 'LONG') urduBody = `کوئی سے ${s.attemptCount} تفصیلی سوالات کے جوابات دیں`;
-                     if (s.type.toUpperCase() === 'MCQ') urduBody = "تمام سوالات کے جوابات دیں";
-                     return `سوال نمبر ${idx + 1}. ${urduBody}`;
-                   }
-                   return `Q${idx + 1}. ${clean}`;
-                 });
+                  const suggestions = rawSuggestions.map(rs => {
+                    const isUrduType = isUrdu(s.type);
+                    const clean = rs.replace('(?)', s.attemptCount.toString()).split(' (')[0];
+                    
+                    if (isUrduType) {
+                      let urduBody = clean;
+                      if (s.type.toUpperCase() === 'SHORT') urduBody = `کوئی سے ${s.attemptCount} مختصر سوالات کے جوابات دیں`;
+                      if (s.type.toUpperCase() === 'LONG') urduBody = `کوئی سے ${s.attemptCount} تفصیلی سوالات کے جوابات دیں`;
+                      if (isMcqSectionType(s.type)) urduBody = "تمام سوالات کے جوابات دیں";
+                      return `سوال نمبر ${idx + 1}. ${urduBody}`;
+                    }
+                    return `Q${idx + 1}. ${clean}`;
+                  });
 
-                  const sectionBorderStyle = getSectionBoxBorderStyles(s.type);
+                   const sectionBorderStyle = getSectionBoxBorderStyles(s.type);
 
-                  return (
-                    <div key={s.id} className="space-y-2">
-                      <div className={`${sectionBorderStyle.boxBorder} p-3 rounded-xl grid grid-cols-12 gap-2 items-center transition-colors shadow-sm`}>
-                         {isEnglishSubject && (
-                           <div className="col-span-1">
-                             <select 
-                               value={s.heading || 'None'} 
-                               onChange={e => handleUpdateSection(s.id, 'heading', e.target.value)} 
-                               className="w-full bg-gray-800 text-theme-text-main text-[10px] p-2 rounded-lg border border-gray-700 outline-none"
-                             >
-                               {SECTION_HEADINGS.map(h => (
-                                 <option key={h} value={h} className="bg-gray-800">{h}</option>
-                               ))}
-                             </select>
-                           </div>
-                         )}
+                   return (
+                     <div key={s.id} className="space-y-2">
+                       <div className={`${sectionBorderStyle.boxBorder} p-3 rounded-xl grid grid-cols-12 gap-2 items-center transition-colors shadow-sm`}>
+                          {isEnglishSubject && (
+                            <div className="col-span-1">
+                              <select 
+                                value={s.heading || 'None'} 
+                                onChange={e => handleUpdateSection(s.id, 'heading', e.target.value)} 
+                                className="w-full bg-gray-800 text-theme-text-main text-[10px] p-2 rounded-lg border border-gray-700 outline-none"
+                              >
+                                {SECTION_HEADINGS.map(h => (
+                                  <option key={h} value={h} className="bg-gray-800">{h}</option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
 
-                         <div className={isEnglishSubject ? "col-span-1" : "col-span-1"}>
-                           {isCustomType ? (
-                             <div className="flex gap-1">
-                               <input 
-                                 value={s.type} 
-                                 onChange={e => handleUpdateSection(s.id, 'type', e.target.value)} 
-                                 className={`w-full text-[10px] p-2 rounded-lg border outline-none font-bold font-urdu ${sectionBorderStyle.typeSelect}`}
-                                 placeholder="Type..."
-                                 autoFocus 
-                               />
-                               <button onClick={() => handleUpdateSection(s.id, 'type', is10thEnglish ? ENGLISH_10TH_ALLOWED_TYPES[0] : 'MCQ')} className="p-2 text-gold-500 hover:text-theme-text-main" title="Reset to list"><X size={14} /></button>
-                             </div>
-                           ) : (
-                             <select 
-                               value={matchedTypeOption || s.type} 
-                               onChange={e => handleUpdateSection(s.id, 'type', e.target.value === 'OTHER' ? '' : e.target.value)} 
-                               className={`w-full text-[10px] p-2 rounded-lg border outline-none font-bold cursor-pointer ${sectionBorderStyle.typeSelect} ${isUrdu(s.type) ? 'font-urdu' : ''}`}
-                             >
-                               {typesToRender.map(t => (
-                                 <option key={t} value={t} className={`bg-gray-800 text-theme-text-main ${isUrdu(t) ? 'font-urdu' : ''}`}>{t}</option>
-                               ))}
-                               {!is10thEnglish && <option value="OTHER" className="bg-gray-800 text-theme-text-main">Other...</option>}
-                             </select>
-                           )}
-                         </div>
+                          <div className={isEnglishSubject ? "col-span-1" : "col-span-1"}>
+                            {isCustomType ? (
+                              <div className="flex gap-1">
+                                <input 
+                                  value={s.type} 
+                                  onChange={e => handleUpdateSection(s.id, 'type', e.target.value)} 
+                                  className={`w-full text-[10px] p-2 rounded-lg border outline-none font-bold font-urdu ${sectionBorderStyle.typeSelect}`}
+                                  placeholder="Type..."
+                                  autoFocus 
+                                />
+                                <button onClick={() => handleUpdateSection(s.id, 'type', is12thEnglish ? ENGLISH_12TH_ALLOWED_TYPES[0] : (is11thEnglish ? ENGLISH_11TH_ALLOWED_TYPES[0] : (is10thEnglish ? ENGLISH_10TH_ALLOWED_TYPES[0] : (is4thTo8thEnglish ? ENGLISH_4TH_TO_8TH_ALLOWED_TYPES[0] : 'MCQ'))))} className="p-2 text-gold-500 hover:text-theme-text-main" title="Reset to list"><X size={14} /></button>
+                              </div>
+                            ) : (
+                              <select 
+                                value={matchedTypeOption || s.type} 
+                                onChange={e => handleUpdateSection(s.id, 'type', e.target.value === 'OTHER' ? '' : e.target.value)} 
+                                className={`w-full text-[10px] p-2 rounded-lg border outline-none font-bold cursor-pointer ${sectionBorderStyle.typeSelect} ${isUrdu(s.type) ? 'font-urdu' : ''}`}
+                              >
+                                {typesToRender.map(t => (
+                                  <option key={t} value={t} className={`bg-gray-800 text-theme-text-main ${isUrdu(t) ? 'font-urdu' : ''}`}>{t}</option>
+                                ))}
+                                {!is10thEnglish && !is11thEnglish && !is12thEnglish && !is4thTo8thEnglish && <option value="OTHER" className="bg-gray-800 text-theme-text-main">Other...</option>}
+                              </select>
+                            )}
+                          </div>
                         
                         {/* 🔹 DUAL LANGUAGE TITLES COLUMN */}
                         <div className={isEnglishSubject ? "col-span-3" : "col-span-4"}>
@@ -1674,7 +1841,7 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
                         </div>
 
                         <div className="col-span-1 flex justify-center gap-1">
-                           {((isEnglish && (s.type === 'Short' || s.type === 'MCQ' || s.type === 'Summary' || s.type === 'Long' || s.type === 'Letter' || s.type === 'Essay')) || (!isEnglish && (s.type.toUpperCase() === 'SHORT' || s.type.toUpperCase() === 'LONG' || s.type.toUpperCase() === 'NUMERICAL'))) && (
+                           {((isEnglish && (s.type.toUpperCase() === 'SHORT' || isMcqSectionType(s.type) || s.type === 'Summary' || s.type === 'Long' || s.type === 'Letter' || s.type === 'Essay' || s.type === 'Translate')) || (!isEnglish && (s.type.toUpperCase() === 'SHORT' || s.type.toUpperCase() === 'LONG' || s.type.toUpperCase() === 'NUMERICAL'))) && (
                              <button 
                                onClick={() => handleToggleParts(s.id)}
                                className={`p-1.5 rounded-lg border transition-all ${isExpanded ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-900 border-slate-300 hover:bg-slate-900 hover:text-white'}`}
@@ -1713,8 +1880,14 @@ export const PaperPatterns: React.FC<PaperPatternsProps> = ({ user, onBack, onUs
                                 <div className="col-span-1 text-center">Action</div>
                              </div>
                              {s.subParts?.map((part, pIdx) => {
-                               const partTypes = is10thEnglish
+                               const partTypes = is12thEnglish
+                                 ? (isMCQ ? [...ENGLISH_12TH_MCQ_SUBTYPES] : [...ENGLISH_12TH_ALLOWED_TYPES])
+                                 : is11thEnglish
+                                 ? (isMCQ ? [...ENGLISH_11TH_MCQ_SUBTYPES] : [...ENGLISH_11TH_ALLOWED_TYPES])
+                                 : is10thEnglish
                                  ? (isMCQ ? [...ENGLISH_MCQ_SUBTYPES] : [...ENGLISH_10TH_ALLOWED_TYPES])
+                                 : is4thTo8thEnglish
+                                 ? [...ENGLISH_4TH_TO_8TH_ALLOWED_TYPES]
                                  : (isEnglishSubject && isMCQ
                                      ? deduplicateTypes([...ENGLISH_MCQ_SUBTYPES, ...typesToRender])
                                      : typesToRender);

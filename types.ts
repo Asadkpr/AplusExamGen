@@ -135,8 +135,9 @@ export interface PaperPatternSection {
   hideMainHeading?: boolean; // Hide top section title bar in Paper Preview (e.g., 9th English Q.6)
   firstPartPrefix?: string; // Inline bold prefix before the first sub-part (e.g., "Q6.")
   alternativeFooterText?: string; // Optional "(Alternative)" line rendered below questions in the section box (e.g., 9th English Q.8)
-  alternativeFooterHeader?: string; // Optional header above alternative footer line (e.g., "Alternative Question for Foreign / English Medium Candidates:")
-  alternativeFooterPrefix?: string; // Optional custom prefix instead of "(Alternative)" (e.g., "Q.8:")
+  alternativeFooterHeader?: string; // Optional header above alternative footer line (e.g., "Alternate Question for Foreign / English Medium Candidates")
+  alternativeFooterPrefix?: string; // Optional custom prefix instead of "(Alternative)" (e.g., "Q.8")
+  alternativeFooterTopic?: string; // Optional centered topic line below alternative footer text (e.g., “Village Life”)
 }
 
 export interface PaperPattern {

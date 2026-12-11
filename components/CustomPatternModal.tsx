@@ -37,10 +37,23 @@ import {
   isPunjabEnglishBoardClass,
   is9thEnglishClass,
   is10thEnglishClass,
+  is11thEnglishClass,
+  is12thEnglishClass,
+  is4thTo8thEnglishClass,
+  isMcqSectionType,
   ENGLISH_10TH_ALLOWED_TYPES,
+  ENGLISH_11TH_ALLOWED_TYPES,
+  ENGLISH_11TH_MCQ_SUBTYPES,
+  ENGLISH_12TH_ALLOWED_TYPES,
+  ENGLISH_12TH_MCQ_SUBTYPES,
+  ENGLISH_4TH_TO_8TH_ALLOWED_TYPES,
   getPunjabEnglishFullBoardPattern,
+  get4thTo8thEnglishDefaultPattern,
   applyFixed9thEnglishHeadings,
   applyFixed10thEnglishHeadings,
+  apply11thEnglishPreviewAdjustments,
+  apply12thEnglishPreviewAdjustments,
+  apply4thTo8thEnglishAdjustments,
   getSequentialQuestionLabels
 } from '../services/punjabEnglishBoardPatterns';
 import { 
@@ -82,11 +95,27 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
   const isPunjabEnglishDefault = isPunjabEnglishBoardClass(classLevel, subject);
   const is9thEnglish = is9thEnglishClass(classLevel, subject);
   const is10thEnglish = is10thEnglishClass(classLevel, subject);
-  const isFixedEnglish = is9thEnglish || is10thEnglish;
+  const is11thEnglish = is11thEnglishClass(classLevel, subject);
+  const is12thEnglish = is12thEnglishClass(classLevel, subject);
+  const is4thTo8thEnglish = is4thTo8thEnglishClass(classLevel, subject);
+  const isFixedEnglish = is9thEnglish || is10thEnglish || is11thEnglish || is12thEnglish || is4thTo8thEnglish;
   const finalizeSectionsForSubject = (list: PaperPatternSection[]): PaperPatternSection[] =>
-    is9thEnglish ? applyFixed9thEnglishHeadings(list) : (is10thEnglish ? applyFixed10thEnglishHeadings(list) : list);
+    is9thEnglish
+      ? applyFixed9thEnglishHeadings(list)
+      : is10thEnglish
+      ? applyFixed10thEnglishHeadings(list)
+      : is11thEnglish
+      ? apply11thEnglishPreviewAdjustments(list)
+      : is12thEnglish
+      ? apply12thEnglishPreviewAdjustments(list)
+      : is4thTo8thEnglish
+      ? apply4thTo8thEnglishAdjustments(list)
+      : list;
   const effectiveBoardPattern = useMemo(() => {
-    if (is9thEnglish || is10thEnglish) {
+    if (is4thTo8thEnglish) {
+      return get4thTo8thEnglishDefaultPattern(classLevel, subject) || boardPattern;
+    }
+    if (is9thEnglish || is10thEnglish || is11thEnglish || is12thEnglish) {
       return getPunjabEnglishFullBoardPattern(classLevel, subject) || boardPattern;
     }
     if (boardPattern && boardPattern.sections && boardPattern.sections.length > 0) {
@@ -96,7 +125,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
       return getPunjabEnglishFullBoardPattern(classLevel, subject);
     }
     return boardPattern;
-  }, [boardPattern, isPunjabEnglishDefault, is9thEnglish, is10thEnglish, classLevel, subject]);
+  }, [boardPattern, isPunjabEnglishDefault, is9thEnglish, is10thEnglish, is11thEnglish, is12thEnglish, is4thTo8thEnglish, classLevel, subject]);
 
   const [patternName, setPatternName] = useState(
     initialPattern?.name || effectiveBoardPattern?.name || `${subject || 'Class'} Custom Test Pattern`
@@ -162,8 +191,8 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
       const unique = deduplicateTypes(typesList);
       const boardSecs = effectiveBoardPattern?.sections || [];
       return [...unique].sort((a, b) => {
-        const idxA = boardSecs.findIndex(bs => matchesQuestionType(a, bs.type, isEnglishSubject));
-        const idxB = boardSecs.findIndex(bs => matchesQuestionType(b, bs.type, isEnglishSubject));
+        const idxA = boardSecs.findIndex(bs => matchesQuestionType(a, bs.type, isEnglishSubject, is10thEnglish, is11thEnglish));
+        const idxB = boardSecs.findIndex(bs => matchesQuestionType(b, bs.type, isEnglishSubject, is10thEnglish, is11thEnglish));
         const inBoardA = idxA !== -1;
         const inBoardB = idxB !== -1;
         if (inBoardA && inBoardB) return idxA - idxB;
@@ -172,14 +201,23 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
         return getSectionSortRank(a) - getSectionSortRank(b);
       });
     };
-  }, [effectiveBoardPattern, isEnglishSubject]);
+  }, [effectiveBoardPattern, isEnglishSubject, is10thEnglish, is11thEnglish]);
 
   // STRICTLY the question types belonging ONLY to the selected subject:
   // Combines only this subject's own pool questions, this subject's patterns, this subject's chapters,
   // and this subject's isolated DB entries — NEVER leaking globalTypes or other subjects' types!
   const topicAvailableTypes = useMemo(() => {
+    if (is12thEnglish) {
+      return [...ENGLISH_12TH_ALLOWED_TYPES];
+    }
+    if (is11thEnglish) {
+      return [...ENGLISH_11TH_ALLOWED_TYPES];
+    }
     if (is10thEnglish) {
       return [...ENGLISH_10TH_ALLOWED_TYPES];
+    }
+    if (is4thTo8thEnglish) {
+      return [...ENGLISH_4TH_TO_8TH_ALLOWED_TYPES];
     }
     const normalizedSubject = (subject || '').trim().toLowerCase();
     const boardSecs = effectiveBoardPattern?.sections || [];
@@ -209,9 +247,9 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
       // Map aliases (e.g. SHORT -> Short, MCQs -> MCQ) cleanly onto board labels without duplicates
       const result: string[] = [];
       for (const raw of filtered) {
-        const boardMatch = boardSecs.find(bs => matchesQuestionType(raw, bs.type, isEnglishSubject));
+        const boardMatch = boardSecs.find(bs => matchesQuestionType(raw, bs.type, isEnglishSubject, is10thEnglish));
         const candidate = boardMatch ? boardMatch.type : raw;
-        if (!result.some(existing => matchesQuestionType(existing, candidate, isEnglishSubject))) {
+        if (!result.some(existing => matchesQuestionType(existing, candidate, isEnglishSubject, is10thEnglish))) {
           result.push(candidate);
         }
       }
@@ -290,18 +328,23 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
     isEnglishSubject,
     isPunjabEnglishDefault,
     is10thEnglish,
+    is11thEnglish,
+    is12thEnglish,
+    is4thTo8thEnglish,
     sortTypesByBoardOrder
   ]);
 
-  // English MCQ subtypes (keep all 4 Punjab Board subtypes available for English 9th-12th)
+  // English MCQ subtypes (keep exact 11th/12th subtypes for 11th & 12th English, and standard subtypes for other English classes)
   const topicEnglishMcqSubtypes = useMemo(() => {
+    if (is12thEnglish) return [...ENGLISH_12TH_MCQ_SUBTYPES];
+    if (is11thEnglish) return [...ENGLISH_11TH_MCQ_SUBTYPES];
     if (!isEnglishSubject) return ENGLISH_MCQ_SUBTYPES;
     if (isPunjabEnglishDefault || scopedQuestionPool.length === 0) return ENGLISH_MCQ_SUBTYPES;
     const present = ENGLISH_MCQ_SUBTYPES.filter(sub =>
       scopedQuestionPool.some(q => matchesQuestionType(q.type, sub, true))
     );
     return present.length > 0 ? present : ENGLISH_MCQ_SUBTYPES;
-  }, [isEnglishSubject, isPunjabEnglishDefault, scopedQuestionPool]);
+  }, [is11thEnglish, is12thEnglish, isEnglishSubject, isPunjabEnglishDefault, scopedQuestionPool]);
 
   const calculateMarksFromSubParts = (parts: PaperPatternSectionPart[] | undefined, fallbackMarks: number): number => {
     if (!parts || parts.length === 0) return fallbackMarks;
@@ -332,7 +375,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
   const hasContentForType = (typeStr: string): boolean => {
     if (isLoadingQuestionPool) return true;
     if (!typeStr || !typeStr.trim()) return false;
-    return scopedQuestionPool.some(q => matchesQuestionType(q.type, typeStr, isEnglishSubject));
+    return scopedQuestionPool.some(q => matchesQuestionType(q.type, typeStr, isEnglishSubject, is10thEnglish, is11thEnglish));
   };
 
   // Returns true if a specific sub-part has matching content in the user's selected chapters/subtopics.
@@ -364,7 +407,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
             isAlternative: pIdx === 0 ? false : part.isAlternative
           }));
         if (activeSubParts.length === 0) continue;
-        const isMCQSec = s.type.toUpperCase() === 'MCQ';
+        const isMCQSec = isMcqSectionType(s.type);
         let nextQuestionCount = s.questionCount;
         let nextAttemptCount = s.attemptCount;
         let nextMarksPerQuestion = s.marksPerQuestion;
@@ -415,14 +458,14 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
 
     const hasPool = scopedQuestionPool.length > 0;
     const poolHasType = (typeStr: string) =>
-      !hasPool || scopedQuestionPool.some(q => matchesQuestionType(q.type, typeStr, isEnglishSubject));
+      !hasPool || scopedQuestionPool.some(q => matchesQuestionType(q.type, typeStr, isEnglishSubject, is10thEnglish, is11thEnglish));
 
     const buildSectionFromType = (type: string, idx: number): PaperPatternSection => {
       const upper = type.toUpperCase();
-      const isMcq = upper === 'MCQ' || matchesQuestionType(type, 'MCQ', isEnglishSubject);
-      const isShort = upper === 'SHORT' || matchesQuestionType(type, 'SHORT', isEnglishSubject);
-      const isLong = upper === 'LONG' || matchesQuestionType(type, 'LONG', isEnglishSubject);
-      const poolCount = scopedQuestionPool.filter(q => matchesQuestionType(q.type, type, isEnglishSubject)).length;
+      const isMcq = isMcqSectionType(upper) || matchesQuestionType(type, is11thEnglish ? 'MCQs' : 'MCQ', isEnglishSubject, is10thEnglish, is11thEnglish);
+      const isShort = upper === 'SHORT' || upper.startsWith('SHORT-') || matchesQuestionType(type, 'SHORT', isEnglishSubject, is10thEnglish, is11thEnglish);
+      const isLong = upper === 'LONG' || matchesQuestionType(type, 'LONG', isEnglishSubject, is10thEnglish, is11thEnglish);
+      const poolCount = scopedQuestionPool.filter(q => matchesQuestionType(q.type, type, isEnglishSubject, is10thEnglish, is11thEnglish)).length;
       const defaultCount = isMcq
         ? Math.min(12, Math.max(1, poolCount || 10))
         : isShort
@@ -464,7 +507,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
       const processed: PaperPatternSection[] = [];
 
       for (const s of cloned) {
-        const isMCQSec = s.type.toUpperCase() === 'MCQ';
+        const isMCQSec = isMcqSectionType(s.type);
         const filteredChapters = (s.specificChapters || []).filter(n => validChapterNums.has(n));
         let sanitizedSubParts = (s.subParts || []).map(p => ({
           ...p,
@@ -613,7 +656,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
       setExpandedSectionParts({});
       initializedForOpenRef.current = true;
     }
-  }, [isOpen, initialPattern, effectiveBoardPattern, subject, isEnglishSubject, isPunjabEnglishDefault, is9thEnglish, availableChapters, scopedQuestionPool, isLoadingQuestionPool, topicAvailableTypes]);
+  }, [isOpen, initialPattern, effectiveBoardPattern, subject, isEnglishSubject, isPunjabEnglishDefault, is9thEnglish, is10thEnglish, is11thEnglish, is12thEnglish, is4thTo8thEnglish, availableChapters, scopedQuestionPool, isLoadingQuestionPool, topicAvailableTypes]);
 
   // Close chapter dropdowns if clicked outside
   useEffect(() => {
@@ -678,21 +721,21 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
     const sectionId = generateId();
     // Pick the next available type from the user's selected subject & topics (preferring one with content that isn't yet added)
     const unusedAvailableType = topicAvailableTypes.find(
-      t => hasContentForType(t) && !sections.some(s => matchesQuestionType(s.type, t, isEnglishSubject))
+      t => hasContentForType(t) && !sections.some(s => matchesQuestionType(s.type, t, isEnglishSubject, is10thEnglish, is11thEnglish))
     );
     const unusedType = unusedAvailableType || topicAvailableTypes.find(
-      t => !sections.some(s => matchesQuestionType(s.type, t, isEnglishSubject))
+      t => !sections.some(s => matchesQuestionType(s.type, t, isEnglishSubject, is10thEnglish, is11thEnglish))
     );
     const firstAvailableType = topicAvailableTypes.find(t => hasContentForType(t));
     const type = unusedType || firstAvailableType || topicAvailableTypes[0] || 'Short';
 
     // Borrow defaults from subject's Full Board Pattern if a matching section exists
     const boardTemplate = effectiveBoardPattern?.sections?.find(bs =>
-      matchesQuestionType(type, bs.type, isEnglishSubject)
+      matchesQuestionType(type, bs.type, isEnglishSubject, is10thEnglish, is11thEnglish)
     );
 
-    const isMcq = matchesQuestionType(type, 'MCQ', isEnglishSubject);
-    const isShort = matchesQuestionType(type, 'SHORT', isEnglishSubject);
+    const isMcq = isMcqSectionType(type) || matchesQuestionType(type, (is11thEnglish || is12thEnglish) ? 'MCQs' : 'MCQ', isEnglishSubject, is10thEnglish, is11thEnglish);
+    const isShort = type.toUpperCase() === 'SHORT' || type.toUpperCase().startsWith('SHORT-') || matchesQuestionType(type, 'SHORT', isEnglishSubject, is10thEnglish, is11thEnglish);
     const defaultCount = boardTemplate?.questionCount || (isMcq ? 10 : isShort ? 8 : 3);
     const defaultAttempt = boardTemplate?.attemptCount || (isMcq ? 10 : isShort ? 5 : 2);
     const defaultMarks = boardTemplate?.marksPerQuestion || (isMcq ? 1 : isShort ? 2 : 5);
@@ -734,9 +777,9 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
 
   const getMaxQuestionsForType = (typeVal: string): number => {
     const upper = (typeVal || '').trim().toUpperCase();
-    if (upper === 'MCQ') return 100;
+    if (isMcqSectionType(upper)) return 100;
     if (upper === 'LONG') return 20;
-    if (upper === 'SHORT') return 50;
+    if (upper === 'SHORT' || upper.startsWith('SHORT-')) return 50;
     const rank = getSectionSortRank(typeVal);
     if (rank === 1) return 100;
     if (rank === 3) return 20;
@@ -773,7 +816,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
               nextSection.heading = autoHeading;
             }
           }
-          if (!matchesQuestionType(String(value), s.type, isEnglishSubject)) {
+          if (!matchesQuestionType(String(value), s.type, isEnglishSubject, is10thEnglish, is11thEnglish)) {
             nextSection.subParts = [];
             setExpandedSectionParts(p => ({ ...p, [id]: false }));
           }
@@ -826,9 +869,9 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
     userHasEditedRef.current = true;
     setSections(prev => prev.map(s => {
       if (s.id !== sectionId) return s;
-      const isMCQSec = s.type.toUpperCase() === 'MCQ';
+      const isMCQSec = isMcqSectionType(s.type);
       const isLongSec = s.type.toUpperCase() === 'LONG';
-      const isEnglishSubPartEligible = isEnglishSubject && ['SUMMARY', 'LETTER', 'ESSAY'].includes(s.type.toUpperCase());
+      const isEnglishSubPartEligible = isEnglishSubject && ['SUMMARY', 'LETTER', 'ESSAY', 'TRANSLATE'].includes(s.type.toUpperCase());
       const hasExistingSubParts = Boolean(s.subParts && s.subParts.length > 0);
       if (!isLongSec && !isMCQSec && !isEnglishSubPartEligible && !hasExistingSubParts) return s;
 
@@ -869,8 +912,8 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
 
       return { ...s, subParts: parts };
     }));
-    if (is9thEnglish) {
-      setSections(prev => applyFixed9thEnglishHeadings(prev));
+    if (isFixedEnglish) {
+      setSections(prev => finalizeSectionsForSubject(prev));
     }
   };
 
@@ -878,7 +921,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
     userHasEditedRef.current = true;
     setSections(prev => finalizeSectionsForSubject(prev.map(s => {
       if (s.id !== sectionId) return s;
-      const isMCQSec = s.type.toUpperCase() === 'MCQ';
+      const isMCQSec = isMcqSectionType(s.type);
 
       const parts = s.subParts?.map(p => {
         if (p.id !== partId) return p;
@@ -924,7 +967,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
     userHasEditedRef.current = true;
     setSections(prev => finalizeSectionsForSubject(prev.map(s => {
       if (s.id !== sectionId) return s;
-      const isMCQSec = s.type.toUpperCase() === 'MCQ';
+      const isMCQSec = isMcqSectionType(s.type);
       const parts = s.subParts?.filter(p => p.id !== partId);
       if (isMCQSec && parts && parts.length > 0) {
         const totalPartQs = parts.reduce((acc, p) => acc + (p.questionCount || 0), 0);
@@ -1044,7 +1087,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
     const entries = topicAvailableTypes
       .map(type => ({
         type,
-        count: scopedQuestionPool.filter(q => matchesQuestionType(q.type, type, isEnglishSubject)).length
+        count: scopedQuestionPool.filter(q => matchesQuestionType(q.type, type, isEnglishSubject, is10thEnglish, is11thEnglish)).length
       }))
       .filter(e => e.count > 0);
 
@@ -1053,7 +1096,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
           .slice(0, 3)
           .map(e => {
             const upper = e.type.toUpperCase();
-            const shortTag = upper === 'MCQ' ? 'M' : upper === 'SHORT' ? 'S' : upper === 'LONG' ? 'L' : e.type;
+            const shortTag = isMcqSectionType(upper) ? 'M' : upper === 'SHORT' ? 'S' : upper === 'LONG' ? 'L' : e.type;
             return `${shortTag}:${e.count}`;
           })
           .join(' · ') + (entries.length > 3 ? ` +${entries.length - 3}` : '')
@@ -1067,7 +1110,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
       compactLabel,
       fullTooltip
     };
-  }, [scopedQuestionPool, topicAvailableTypes, isEnglishSubject]);
+  }, [scopedQuestionPool, topicAvailableTypes, isEnglishSubject, is10thEnglish, is11thEnglish]);
 
   if (!isOpen) return null;
 
@@ -1230,12 +1273,18 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
             </div>
           )}
           {sections.map((s, idx) => {
-            // Strictly show ONLY the types available in the user's selected subject & topics (or exact 13 types for 10th Class English)
-            const typesToRender = is10thEnglish
+            // Strictly show ONLY the types available in the user's selected subject & topics (or exact canonical types for 4th-8th / 10th / 11th / 12th Class English)
+            const typesToRender = is12thEnglish
+              ? [...ENGLISH_12TH_ALLOWED_TYPES]
+              : is11thEnglish
+              ? [...ENGLISH_11TH_ALLOWED_TYPES]
+              : is10thEnglish
               ? deduplicateTypes([
-                  ...(s.type && s.type.toUpperCase() === 'MCQ' ? ['MCQ'] : []),
+                  ...(s.type && isMcqSectionType(s.type) ? ['MCQ'] : []),
                   ...ENGLISH_10TH_ALLOWED_TYPES
                 ])
+              : is4thTo8thEnglish
+              ? [...ENGLISH_4TH_TO_8TH_ALLOWED_TYPES]
               : deduplicateTypes([
                   ...topicAvailableTypes,
                   ...(s.type ? [s.type] : [])
@@ -1249,13 +1298,13 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
             const sectionAvailable = isSectionAvailable(s);
             const unavailableFieldClass = !sectionAvailable ? 'blur-[1.5px] opacity-60 pointer-events-none select-none' : '';
             const isExpanded = Boolean(expandedSectionParts[s.id]) && sectionAvailable;
-            const isMCQ = s.type.toUpperCase() === 'MCQ';
+            const isMCQ = isMcqSectionType(s.type);
             const isLong = s.type.toUpperCase() === 'LONG';
             const supportsSubParts =
               isLong ||
               Boolean(s.subParts && s.subParts.length > 0) ||
-              (isMCQ && isEnglishSubject) ||
-              (isEnglishSubject && ['SUMMARY', 'LETTER', 'ESSAY'].includes(s.type.toUpperCase()));
+              (isMCQ && isEnglishSubject && !is4thTo8thEnglish) ||
+              (isEnglishSubject && ['SUMMARY', 'LETTER', 'ESSAY', 'TRANSLATE'].includes(s.type.toUpperCase()));
 
             const baseSuggestions = rawSuggestions.map(rs => {
               const isUrduType = isUrdu(s.type);
@@ -1265,7 +1314,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                 let urduBody = clean;
                 if (s.type.toUpperCase() === 'SHORT') urduBody = `کوئی سے ${s.attemptCount} مختصر سوالات کے جوابات دیں`;
                 if (s.type.toUpperCase() === 'LONG') urduBody = `کوئی سے ${s.attemptCount} تفصیلی سوالات کے جوابات دیں`;
-                if (s.type.toUpperCase() === 'MCQ') urduBody = "تمام سوالات کے جوابات دیں";
+                if (isMcqSectionType(s.type)) urduBody = "تمام سوالات کے جوابات دیں";
                 return `سوال نمبر ${idx + 1}. ${urduBody}`;
               }
               return `Q${idx + 1}. ${clean}`;
@@ -1345,7 +1394,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                         />
                         <button 
                           type="button"
-                          onClick={() => handleUpdateSection(s.id, 'type', 'MCQ')} 
+                          onClick={() => handleUpdateSection(s.id, 'type', is12thEnglish ? ENGLISH_12TH_ALLOWED_TYPES[0] : (is11thEnglish ? ENGLISH_11TH_ALLOWED_TYPES[0] : (is4thTo8thEnglish ? ENGLISH_4TH_TO_8TH_ALLOWED_TYPES[0] : 'MCQ')))} 
                           className="p-1 text-gold-500 hover:text-theme-text-main" 
                           title="Reset to list"
                         >
@@ -1581,13 +1630,13 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
 
                     <div className="space-y-2 lg:space-y-1.5">
                       <div className="hidden lg:grid lg:grid-cols-12 gap-2 text-[8px] font-black uppercase text-slate-900 tracking-tighter px-1">
-                        <div className={`${is9thEnglish ? 'col-span-3' : 'col-span-2'} text-center`}>Type</div>
-                        {!is9thEnglish && <div className="col-span-2">Instructions</div>}
+                        <div className={`${isFixedEnglish ? 'col-span-3' : 'col-span-2'} text-center`}>Type</div>
+                        {!isFixedEnglish && <div className="col-span-2">Instructions</div>}
                         <div className="col-span-1 text-center">Marks</div>
-                        <div className={`${is9thEnglish ? 'col-span-2' : 'col-span-1'} text-center`}>Total Qs</div>
-                        <div className={`${is9thEnglish ? 'col-span-2' : 'col-span-1'} text-center`}>Attempt</div>
+                        <div className={`${isFixedEnglish ? 'col-span-2' : 'col-span-1'} text-center`}>Total Qs</div>
+                        <div className={`${isFixedEnglish ? 'col-span-2' : 'col-span-1'} text-center`}>Attempt</div>
                         <div className="col-span-2 text-center">Chapters</div>
-                        <div className={`${is9thEnglish ? 'col-span-1' : 'col-span-2'} text-center`}>Alternative?</div>
+                        <div className={`${isFixedEnglish ? 'col-span-1' : 'col-span-2'} text-center`}>Alternative?</div>
                         <div className="col-span-1 text-center">Action</div>
                       </div>
 
@@ -1595,8 +1644,14 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                         const basePartTypes = (isMCQ && isEnglishSubject)
                           ? topicEnglishMcqSubtypes
                           : typesToRender;
-                        const partTypes = is10thEnglish
+                        const partTypes = is12thEnglish
+                          ? (isMCQ ? [...ENGLISH_12TH_MCQ_SUBTYPES] : [...ENGLISH_12TH_ALLOWED_TYPES])
+                          : is11thEnglish
+                          ? (isMCQ ? [...ENGLISH_11TH_MCQ_SUBTYPES] : [...ENGLISH_11TH_ALLOWED_TYPES])
+                          : is10thEnglish
                           ? (isMCQ ? [...ENGLISH_MCQ_SUBTYPES] : [...ENGLISH_10TH_ALLOWED_TYPES])
+                          : is4thTo8thEnglish
+                          ? [...ENGLISH_4TH_TO_8TH_ALLOWED_TYPES]
                           : deduplicateTypes([
                               ...basePartTypes,
                               ...(part.type ? [part.type] : [])
@@ -1623,7 +1678,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                               </div>
                             )}
                             <div className={`grid grid-cols-12 gap-2 items-center p-2.5 lg:p-2 rounded-lg ${partBorderStyle.subPartRow} ${!partAvailable ? 'blur-[1.5px] opacity-55 saturate-50 pointer-events-none select-none' : ''}`}>
-                              <div className={is9thEnglish ? 'col-span-12 lg:col-span-3' : 'col-span-6 lg:col-span-2'}>
+                              <div className={isFixedEnglish ? 'col-span-12 lg:col-span-3' : 'col-span-6 lg:col-span-2'}>
                                 <label className="block lg:hidden text-[8px] font-black uppercase text-slate-900 mb-0.5">Type</label>
                                 <select
                                   value={matchedPartType || part.type || s.type}
@@ -1636,7 +1691,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                                 </select>
                               </div>
 
-                              {!is9thEnglish && (
+                              {!isFixedEnglish && (
                                 <div className="col-span-6 lg:col-span-2">
                                   <label className="block lg:hidden text-[8px] font-black uppercase text-slate-900 mb-0.5">Instructions</label>
                                   <input
@@ -1658,7 +1713,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                                 />
                               </div>
 
-                              <div className={`col-span-4 ${is9thEnglish ? 'lg:col-span-2' : 'lg:col-span-1'}`}>
+                              <div className={`col-span-4 ${isFixedEnglish ? 'lg:col-span-2' : 'lg:col-span-1'}`}>
                                 <label className="block lg:hidden text-[8px] font-black uppercase text-slate-900 text-center mb-0.5">Total Qs</label>
                                 <input
                                   type="number"
@@ -1670,7 +1725,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                                 />
                               </div>
 
-                              <div className={`col-span-4 ${is9thEnglish ? 'lg:col-span-2' : 'lg:col-span-1'}`}>
+                              <div className={`col-span-4 ${isFixedEnglish ? 'lg:col-span-2' : 'lg:col-span-1'}`}>
                                 <label className="block lg:hidden text-[8px] font-black uppercase text-slate-900 text-center mb-0.5">Attempt</label>
                                 <input
                                   type="number"
@@ -1695,7 +1750,7 @@ export const CustomPatternModal: React.FC<CustomPatternModalProps> = ({
                                 />
                               </div>
 
-                              <div className={`col-span-4 ${is9thEnglish ? 'lg:col-span-1' : 'lg:col-span-2'} flex flex-col lg:flex-row justify-center items-center`}>
+                              <div className={`col-span-4 ${isFixedEnglish ? 'lg:col-span-1' : 'lg:col-span-2'} flex flex-col lg:flex-row justify-center items-center`}>
                                 <label className="block lg:hidden text-[8px] font-black uppercase text-slate-900 mb-0.5">Alternative?</label>
                                 {pIdx > 0 ? (
                                   <button

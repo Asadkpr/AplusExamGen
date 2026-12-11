@@ -32,10 +32,21 @@ import {
   isPunjabEnglishBoardClass,
   is9thEnglishClass,
   is10thEnglishClass,
+  is11thEnglishClass,
+  is12thEnglishClass,
+  is4thTo8thEnglishClass,
+  isMcqSectionType,
+  isGroupedSubPartSection,
   ENGLISH_10TH_ALLOWED_TYPES,
+  ENGLISH_11TH_ALLOWED_TYPES,
+  ENGLISH_12TH_ALLOWED_TYPES,
+  ENGLISH_4TH_TO_8TH_ALLOWED_TYPES,
   resolveDefaultBoardPattern,
   applyFixed9thEnglishHeadings,
-  applyFixed10thEnglishHeadings
+  applyFixed10thEnglishHeadings,
+  apply11thEnglishPreviewAdjustments,
+  apply12thEnglishPreviewAdjustments,
+  apply4thTo8thEnglishAdjustments
 } from '../services/punjabEnglishBoardPatterns';
 import { useBackHandler, pushBackGuard } from '../services/backNavigationService';
 import { renderFormattedTextWithLatex } from '../services/latexTableRenderer';
@@ -100,7 +111,7 @@ const getSectionTagStyles = (type: string) => {
   }
   
   // 🔹 OBJECTIVE / GRAMMAR (BLUE)
-  if (upper === 'MCQ' || ['VERB', 'SPELLING', 'MEANING', 'GRAMMAR', 'SYNONYM'].some(t => upper.includes(t))) {
+  if (isMcqSectionType(upper) || ['VERB', 'SPELLING', 'MEANING', 'ANTONYM', 'PREPOSITION', 'GRAMMAR', 'SYNONYM'].some(t => upper.includes(t))) {
     return 'bg-blue-100 text-blue-700 border-blue-200 ring-blue-100';
   }
   
@@ -125,7 +136,7 @@ const getSectionTagStyles = (type: string) => {
   }
   
   // 🔹 COMPREHENSION / ANALYSIS (CYAN)
-  if (['TRANSLATE', 'SUMMARY', 'PARAPHRASE', 'PASSAGE', 'VOICE', 'COMPREHENSION'].some(t => upper.includes(t))) {
+  if (['TRANSLATE', 'SUMMARY', 'PARAPHRASE', 'PASSAGE', 'VOICE', 'COMPREHENSION', 'CRITICAL'].some(t => upper.includes(t))) {
     return 'bg-cyan-100 text-cyan-700 border-cyan-200 ring-cyan-100';
   }
   
@@ -586,8 +597,17 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
   // For English 9th-12th, always preview the complete Punjab Full Board Pattern sections;
   // for other subjects, preview the selected topics' types in Board Pattern order.
   const customCardPreviewTypes = useMemo(() => {
+    if (is12thEnglishClass(selectedClass, selectedSubject)) {
+      return [...ENGLISH_12TH_ALLOWED_TYPES];
+    }
+    if (is11thEnglishClass(selectedClass, selectedSubject)) {
+      return [...ENGLISH_11TH_ALLOWED_TYPES];
+    }
     if (is10thEnglishClass(selectedClass, selectedSubject)) {
       return [...ENGLISH_10TH_ALLOWED_TYPES];
+    }
+    if (is4thTo8thEnglishClass(selectedClass, selectedSubject)) {
+      return [...ENGLISH_4TH_TO_8TH_ALLOWED_TYPES];
     }
     const boardSecs = defaultBoardPattern?.sections || [];
     const hasEngMcqSubtypes =
@@ -604,23 +624,24 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
         ])
       : [];
 
+    const strictTranslateSplit = is10thEnglishClass(selectedClass, selectedSubject);
     if (isPunjabEnglishDefault && boardSecs.length > 0) {
       const boardTypes = deduplicateTypes(boardSecs.map(s => s.type));
       const extrasNotInBoard = poolExtraTypes.filter(
-        t => !boardTypes.some(bt => matchesQuestionType(t, bt, isEnglish))
+        t => !boardTypes.some(bt => matchesQuestionType(t, bt, isEnglish, strictTranslateSplit))
       );
       return deduplicateTypes([...boardTypes, ...extrasNotInBoard]);
     }
     if (customPoolQuestions.length > 0) {
       const mapped = deduplicateTypes(
         poolExtraTypes.map(t => {
-          const bMatch = boardSecs.find(bs => matchesQuestionType(t, bs.type, isEnglish));
+          const bMatch = boardSecs.find(bs => matchesQuestionType(t, bs.type, isEnglish, strictTranslateSplit));
           return bMatch ? bMatch.type : t;
         })
       );
       return [...mapped].sort((a, b) => {
-        const idxA = boardSecs.findIndex(bs => matchesQuestionType(a, bs.type, isEnglish));
-        const idxB = boardSecs.findIndex(bs => matchesQuestionType(b, bs.type, isEnglish));
+        const idxA = boardSecs.findIndex(bs => matchesQuestionType(a, bs.type, isEnglish, strictTranslateSplit));
+        const idxB = boardSecs.findIndex(bs => matchesQuestionType(b, bs.type, isEnglish, strictTranslateSplit));
         if (idxA !== -1 && idxB !== -1) return idxA - idxB;
         if (idxA !== -1) return -1;
         if (idxB !== -1) return 1;
@@ -785,7 +806,13 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
   };
 
   const matchesType = (questionType: string, patternType: string) => {
-    return matchesQuestionType(questionType, patternType, isEnglish);
+    return matchesQuestionType(
+      questionType,
+      patternType,
+      isEnglish,
+      is10thEnglishClass(selectedClass, selectedSubject),
+      is11thEnglishClass(selectedClass, selectedSubject)
+    );
   };
 
   const triggerAutoSelect = () => {
@@ -795,7 +822,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
     
     sectionsToUse.forEach(section => {
       const selectionForThisSection: string[] = [];
-      const isMCQ = section.type.toUpperCase() === 'MCQ';
+      const isMCQ = isMcqSectionType(section.type);
       const sectionPool = section.specificChapters && section.specificChapters.length > 0
         ? questionPool.filter(q => {
             const ch = availableChapters.find(c => c.id === q.chapterId);
@@ -803,7 +830,8 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
           })
         : questionPool;
 
-      if (isMCQ && section.subParts && section.subParts.length > 0) {
+      const isGroupedParts = isGroupedSubPartSection(section);
+      if ((isMCQ || isGroupedParts) && section.subParts && section.subParts.length > 0) {
         section.subParts.forEach(part => {
            let partPool = sectionPool;
            if (part.specificChapters && part.specificChapters.length > 0) {
@@ -812,21 +840,36 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                return ch && isChapterMandatory(ch.name, part.specificChapters!);
              });
            }
-           const available = partPool.filter(q => 
-             matchesType(q.type, part.type || section.type) && 
+           const targetCount = isMCQ ? (part.questionCount || 0) : Math.max(1, part.questionCount || 1);
+           const isTopicPart = ['ESSAY', 'PARAGRAPH'].includes((part.type || section.type || '').trim().toUpperCase());
+           const rawMatches = partPool.filter(q =>
+             matchesType(q.type, part.type || section.type) &&
              !selectionForThisSection.includes(q.id) &&
              !usedQuestionIds.has(q.id)
            );
-           const fallbackPool = available.length >= (part.questionCount || 0)
-             ? available
+           const cleanTopicMatches = (isTopicPart && targetCount > 1)
+             ? rawMatches.filter(q => !/^\s*write\s+an?\s+(essay|paragraph)\b/i.test((q.text || '').trim()))
+             : rawMatches;
+           const preferredMatches = cleanTopicMatches.length >= targetCount ? cleanTopicMatches : rawMatches;
+           const fallbackPool = preferredMatches.length >= targetCount
+             ? [...preferredMatches]
              : partPool.filter(q => matchesType(q.type, part.type || section.type) && !selectionForThisSection.includes(q.id));
 
-           for(let k=0; k < (part.questionCount || 0); k++) {
-              const random = fallbackPool[Math.floor(Math.random() * fallbackPool.length)];
+           const usedTexts = new Set<string>();
+           for (let k = 0; k < targetCount; k++) {
+              const distinctCandidates = fallbackPool.filter(q => {
+                const norm = (q.text || q.textUrdu || '').trim().toLowerCase();
+                return !norm || !usedTexts.has(norm);
+              });
+              const pickSource = distinctCandidates.length > 0 ? distinctCandidates : fallbackPool;
+              const random = pickSource[Math.floor(Math.random() * pickSource.length)];
               if (random) {
                 selectionForThisSection.push(random.id);
                 usedQuestionIds.add(random.id);
-                fallbackPool.splice(fallbackPool.indexOf(random), 1);
+                const norm = (random.text || random.textUrdu || '').trim().toLowerCase();
+                if (norm) usedTexts.add(norm);
+                const rmIdx = fallbackPool.indexOf(random);
+                if (rmIdx > -1) fallbackPool.splice(rmIdx, 1);
               }
            }
         });
@@ -895,7 +938,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
       if (autoSelectQuestions) {
         sectionsToUse.forEach(section => {
           const selectionForThisSection: string[] = [];
-          const isMCQ = section.type.toUpperCase() === 'MCQ';
+          const isMCQ = isMcqSectionType(section.type);
           const sectionPool = section.specificChapters && section.specificChapters.length > 0
             ? pool.filter(q => {
                 const ch = availableChapters.find(c => c.id === q.chapterId);
@@ -903,7 +946,8 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
               })
             : pool;
 
-          if (isMCQ && section.subParts && section.subParts.length > 0) {
+          const isGroupedParts = isGroupedSubPartSection(section);
+          if ((isMCQ || isGroupedParts) && section.subParts && section.subParts.length > 0) {
              section.subParts.forEach(part => {
                let partPool = sectionPool;
                if (part.specificChapters && part.specificChapters.length > 0) {
@@ -912,21 +956,36 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                    return ch && isChapterMandatory(ch.name, part.specificChapters!);
                  });
                }
-               const available = partPool.filter(q => 
-                 matchesType(q.type, part.type || section.type) && 
+               const targetCount = isMCQ ? (part.questionCount || 0) : Math.max(1, part.questionCount || 1);
+               const isTopicPart = ['ESSAY', 'PARAGRAPH'].includes((part.type || section.type || '').trim().toUpperCase());
+               const rawMatches = partPool.filter(q =>
+                 matchesType(q.type, part.type || section.type) &&
                  !selectionForThisSection.includes(q.id) &&
                  !usedQuestionIds.has(q.id)
                );
-               const fallbackPool = available.length >= (part.questionCount || 0)
-                 ? available
+               const cleanTopicMatches = (isTopicPart && targetCount > 1)
+                 ? rawMatches.filter(q => !/^\s*write\s+an?\s+(essay|paragraph)\b/i.test((q.text || '').trim()))
+                 : rawMatches;
+               const preferredMatches = cleanTopicMatches.length >= targetCount ? cleanTopicMatches : rawMatches;
+               const fallbackPool = preferredMatches.length >= targetCount
+                 ? [...preferredMatches]
                  : partPool.filter(q => matchesType(q.type, part.type || section.type) && !selectionForThisSection.includes(q.id));
 
-               for(let k=0; k < (part.questionCount || 0); k++) {
-                  const random = fallbackPool[Math.floor(Math.random() * fallbackPool.length)];
+               const usedTexts = new Set<string>();
+               for (let k = 0; k < targetCount; k++) {
+                  const distinctCandidates = fallbackPool.filter(q => {
+                    const norm = (q.text || q.textUrdu || '').trim().toLowerCase();
+                    return !norm || !usedTexts.has(norm);
+                  });
+                  const pickSource = distinctCandidates.length > 0 ? distinctCandidates : fallbackPool;
+                  const random = pickSource[Math.floor(Math.random() * pickSource.length)];
                   if (random) {
                     selectionForThisSection.push(random.id);
                     usedQuestionIds.add(random.id);
-                    fallbackPool.splice(fallbackPool.indexOf(random), 1);
+                    const norm = (random.text || random.textUrdu || '').trim().toLowerCase();
+                    if (norm) usedTexts.add(norm);
+                    const rmIdx = fallbackPool.indexOf(random);
+                    if (rmIdx > -1) fallbackPool.splice(rmIdx, 1);
                   }
                }
              });
@@ -992,9 +1051,12 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
     else if (step === 5 && totalSelectedCount > 0) {
       const baseSections = originalSections.length > 0 ? originalSections : effectiveSections;
       const updatedSections = baseSections.map(sec => {
-        const isMCQ = sec.type.toUpperCase() === 'MCQ';
+        const isMCQ = isMcqSectionType(sec.type);
         if (isMCQ && sec.subParts && sec.subParts.length > 0) {
-            return sec; 
+            return sec;
+        }
+        if (isGroupedSubPartSection(sec)) {
+            return (sectionSelections[sec.id] || []).length > 0 ? sec : null;
         }
         const partsPerQuestion = (sec.subParts && sec.subParts.length > 0) ? sec.subParts.length : 1;
         const totalIds = (sectionSelections[sec.id] || []).length;
@@ -1010,6 +1072,12 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
         ? applyFixed9thEnglishHeadings(updatedSections)
         : is10thEnglishClass(selectedClass, selectedSubject)
         ? applyFixed10thEnglishHeadings(updatedSections)
+        : is11thEnglishClass(selectedClass, selectedSubject)
+        ? apply11thEnglishPreviewAdjustments(updatedSections)
+        : is12thEnglishClass(selectedClass, selectedSubject)
+        ? apply12thEnglishPreviewAdjustments(updatedSections)
+        : is4thTo8thEnglishClass(selectedClass, selectedSubject)
+        ? apply4thTo8thEnglishAdjustments(updatedSections)
         : renumberSectionTitlesInPlace(updatedSections);
       setEffectiveSections(sortedUpdated);
       setStep(6);
@@ -1056,6 +1124,12 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
       ? applyFixed9thEnglishHeadings(rawSorted)
       : is10thEnglishClass(selectedClass, selectedSubject)
       ? applyFixed10thEnglishHeadings(rawSorted)
+      : is11thEnglishClass(selectedClass, selectedSubject)
+      ? apply11thEnglishPreviewAdjustments(rawSorted)
+      : is12thEnglishClass(selectedClass, selectedSubject)
+      ? apply12thEnglishPreviewAdjustments(rawSorted)
+      : is4thTo8thEnglishClass(selectedClass, selectedSubject)
+      ? apply4thTo8thEnglishAdjustments(rawSorted)
       : rawSorted;
     setSelectedPatternId(p.id);
     if (p.id.startsWith('custom-') && draftSections && draftSections.length > 0) {
@@ -1253,12 +1327,12 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
         }
       }
 
-      // 🔹 2 PAGES PER SHEET (SIDE BY SIDE ON LANDSCAPE A4)
-      const logicalPageNodes = papersPerSheet === 2
-        ? Array.from(sourceElement.querySelectorAll('[data-logical-page-canvas="true"]')) as HTMLElement[]
-        : [];
+      // 🔹 DISCRETE PAGE-BY-PAGE PDF EXPORT (Exact Print Preview Parity for 1-Up & 2-Up)
+      const logicalPageNodes = Array.from(
+        sourceElement.querySelectorAll('[data-logical-page-canvas="true"]')
+      ) as HTMLElement[];
 
-      if (papersPerSheet === 2 && logicalPageNodes.length > 0) {
+      if (logicalPageNodes.length > 0) {
         const a4DomWidth = 794;
         const pageCanvases: HTMLCanvasElement[] = [];
 
@@ -1295,6 +1369,8 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
           clonedPage.style.backgroundColor = '#ffffff';
           clonedPage.style.color = '#000000';
           clonedPage.style.margin = '0';
+          clonedPage.style.border = 'none';
+          clonedPage.style.boxShadow = 'none';
           clonedPage.style.boxSizing = 'border-box';
           clonedPage.querySelectorAll('.page-boundary-marker, .print\\:hidden, .print-hidden').forEach(el => el.remove());
 
@@ -1372,51 +1448,86 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
 
         window.scrollTo(savedScrollX, savedScrollY);
 
+        if (papersPerSheet === 2) {
+          const pdf = new jsPDF({
+            orientation: 'landscape',
+            unit: 'mm',
+            format: 'a4',
+            compress: true
+          });
+
+          const marginMm = 4;
+          const centerGapMm = 4;
+          const slotWidthMm = (297 - marginMm * 2 - centerGapMm) / 2; // 142.5mm
+          const slotMaxHeightMm = 210 - marginMm * 2; // 202mm
+
+          const drawSlot = (canvasEl: HTMLCanvasElement, slotX: number) => {
+            const aspectH = (canvasEl.height / canvasEl.width) * slotWidthMm;
+            let drawW = slotWidthMm;
+            let drawH = aspectH;
+            if (drawH > slotMaxHeightMm) {
+              const shrink = slotMaxHeightMm / drawH;
+              drawH = slotMaxHeightMm;
+              drawW = slotWidthMm * shrink;
+            }
+            const imgData = canvasEl.toDataURL('image/jpeg', 0.96);
+            pdf.addImage(imgData, 'JPEG', slotX + (slotWidthMm - drawW) / 2, marginMm, drawW, drawH);
+          };
+
+          for (let i = 0; i < pageCanvases.length; i++) {
+            if (i > 0) {
+              pdf.addPage('a4', 'landscape');
+            }
+            drawSlot(pageCanvases[i], marginMm);
+
+            // Subtle center fold/cut guide line
+            pdf.setDrawColor(210, 214, 220);
+            pdf.setLineWidth(0.2);
+            pdf.line(148.5, marginMm, 148.5, 210 - marginMm);
+
+            // Exact same page duplicated on the right half
+            drawSlot(pageCanvases[i], marginMm + slotWidthMm + centerGapMm);
+          }
+
+          pdf.save(`${cleanFileName}.pdf`);
+          setSaveStatusMessage({
+            type: 'success',
+            text: "PDF downloaded successfully (2 Pages / Sheet)! (پی ڈی ایف کامیابی سے ڈاؤن لوڈ ہو گئی ہے)"
+          });
+          setTimeout(() => setSaveStatusMessage(null), 4000);
+          return;
+        }
+
         const pdf = new jsPDF({
-          orientation: 'landscape',
+          orientation: 'portrait',
           unit: 'mm',
           format: 'a4',
           compress: true
         });
-
         const marginMm = 4;
-        const centerGapMm = 4;
-        const slotWidthMm = (297 - marginMm * 2 - centerGapMm) / 2; // 142.5mm
-        const slotMaxHeightMm = 210 - marginMm * 2; // 202mm
+        const pageW = 210 - marginMm * 2; // 202mm
+        const pageMaxH = 297 - marginMm * 2; // 289mm
 
-        const drawSlot = (canvasEl: HTMLCanvasElement, slotX: number) => {
-          const aspectH = (canvasEl.height / canvasEl.width) * slotWidthMm;
-          let drawW = slotWidthMm;
+        pageCanvases.forEach((canvasEl, idx) => {
+          if (idx > 0) {
+            pdf.addPage('a4', 'portrait');
+          }
+          const aspectH = (canvasEl.height / canvasEl.width) * pageW;
+          let drawW = pageW;
           let drawH = aspectH;
-          if (drawH > slotMaxHeightMm) {
-            const shrink = slotMaxHeightMm / drawH;
-            drawH = slotMaxHeightMm;
-            drawW = slotWidthMm * shrink;
+          if (drawH > pageMaxH) {
+            const shrink = pageMaxH / drawH;
+            drawH = pageMaxH;
+            drawW = pageW * shrink;
           }
           const imgData = canvasEl.toDataURL('image/jpeg', 0.96);
-          pdf.addImage(imgData, 'JPEG', slotX + (slotWidthMm - drawW) / 2, marginMm, drawW, drawH);
-        };
-
-        for (let i = 0; i < pageCanvases.length; i += 2) {
-          if (i > 0) {
-            pdf.addPage('a4', 'landscape');
-          }
-          drawSlot(pageCanvases[i], marginMm);
-
-          // Subtle center fold/cut guide line
-          pdf.setDrawColor(210, 214, 220);
-          pdf.setLineWidth(0.2);
-          pdf.line(148.5, marginMm, 148.5, 210 - marginMm);
-
-          if (pageCanvases[i + 1]) {
-            drawSlot(pageCanvases[i + 1], marginMm + slotWidthMm + centerGapMm);
-          }
-        }
+          pdf.addImage(imgData, 'JPEG', marginMm + (pageW - drawW) / 2, marginMm, drawW, drawH);
+        });
 
         pdf.save(`${cleanFileName}.pdf`);
         setSaveStatusMessage({
           type: 'success',
-          text: "PDF downloaded successfully (2 Pages / Sheet)! (پی ڈی ایف کامیابی سے ڈاؤن لوڈ ہو گئی ہے)"
+          text: "PDF downloaded successfully! (پی ڈی ایف کامیابی سے ڈاؤن لوڈ ہو گئی ہے)"
         });
         setTimeout(() => setSaveStatusMessage(null), 4000);
         return;
@@ -1821,7 +1932,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
             {question ? <CheckCircle size={18} className="text-gold-500" /> : <ChevronRight size={18} className="text-gray-700" />}
           </div>
         </div>
-        {question && (question.type === 'MCQ' || Boolean(question.options?.length || question.optionsUrdu?.length)) && renderMCQOptionsSelection(question)}
+        {question && (isMcqSectionType(question.type) || Boolean(question.options?.length || question.optionsUrdu?.length)) && renderMCQOptionsSelection(question)}
       </div>
     );
   };
@@ -2315,8 +2426,12 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                         {/* Single-Row Section Tabs */}
                         <div className="flex gap-1.5 px-2.5 py-1.5 overflow-x-auto custom-scrollbar border-b border-surface-700/50">
                             {originalSections.map(s => {
-                               const isMCQ = s.type.toUpperCase() === 'MCQ';
-                               const partsMultiplier = (!isMCQ && s.subParts && s.subParts.length > 0) ? s.subParts.length : 1;
+                               const isMCQ = isMcqSectionType(s.type);
+                               const isGrouped = isGroupedSubPartSection(s);
+                               const partsMultiplier = (!isMCQ && !isGrouped && s.subParts && s.subParts.length > 0) ? s.subParts.length : 1;
+                               const groupedTarget = isGrouped
+                                 ? (s.subParts || []).reduce((sum, p) => sum + Math.max(1, p.questionCount || 1), 0)
+                                 : s.questionCount;
                                const tabLabel = s.title || (s.firstPartPrefix ? `${s.firstPartPrefix} ${s.type}` : s.type);
                                return (
                                 <button
@@ -2328,7 +2443,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                                 >
                                   <span className="max-w-[230px] truncate">{tabLabel}</span>
                                   <span className={`px-1.5 py-0.5 rounded text-[10px] font-black tabular-nums ${activeTabId === s.id ? 'bg-black/20 text-black' : 'bg-surface-900 text-gold-500'}`}>
-                                    { isMCQ ? (sectionSelections[s.id] || []).length : Math.floor((sectionSelections[s.id] || []).length / partsMultiplier) }/{s.questionCount}
+                                    { (isMCQ || isGrouped) ? (sectionSelections[s.id] || []).length : Math.floor((sectionSelections[s.id] || []).length / partsMultiplier) }/{groupedTarget}
                                   </span>
                                 </button>
                                )
@@ -2336,7 +2451,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                         </div>
 
                         {/* Compact Topic Filter Row */}
-                        {activeSection && activeSection.type.toUpperCase() !== 'MCQ' && !(activeSection.subParts && activeSection.subParts.length > 0) && (
+                        {activeSection && !isMcqSectionType(activeSection.type) && !(activeSection.subParts && activeSection.subParts.length > 0) && (
                           <div className="bg-surface-900 px-2.5 py-1.5 overflow-x-auto custom-scrollbar flex items-center gap-1.5 no-scrollbar">
                              <div className="flex items-center gap-1.5 px-2 text-gold-500/70 border-r border-surface-700 mr-0.5 shrink-0"><Tag size={12} /><span className="text-[10px] font-black uppercase tracking-tighter">Topics</span></div>
                              {currentSectionTopics.map(topic => {
@@ -2349,7 +2464,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
 
                     <div className="flex-grow min-h-0 overflow-y-auto px-3 sm:px-4 py-2.5 space-y-2 custom-scrollbar bg-surface-900/20 pb-6">
                         {isLoadingQuestions ? <div className="text-center py-10"><RefreshCw className="animate-spin mx-auto text-gold-500" size={32} /></div> : (
-                            activeSection && (activeSection.subParts && activeSection.subParts.length > 0) && activeSection.type.toUpperCase() !== 'MCQ' ? (
+                            activeSection && (activeSection.subParts && activeSection.subParts.length > 0) && !isMcqSectionType(activeSection.type) && !isGroupedSubPartSection(activeSection) ? (
                                 <div className="space-y-4">
                                     {Array.from({ length: activeSection.questionCount }).map((_, unitIdx) => (
                                       <div key={unitIdx} className="animate-fadeIn bg-surface-800/50 border border-surface-700 rounded-2xl p-3.5 sm:p-4 shadow-inner">
@@ -2367,23 +2482,44 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                                       </div>
                                     ))}
                                 </div>
-                            ) : activeSection && activeSection.type.toUpperCase() === 'MCQ' && (activeSection.subParts && activeSection.subParts.length > 0) ? (
+                            ) : activeSection && (isMcqSectionType(activeSection.type) || isGroupedSubPartSection(activeSection)) && (activeSection.subParts && activeSection.subParts.length > 0) ? (
                               <div className="space-y-4">
                                   {activeSection.subParts.map((part, pIdx) => {
+                                      const isMCQSec = isMcqSectionType(activeSection.type);
                                       const selectionForSection = sectionSelections[activeTabId!] || [];
+                                      const partLimit = isMCQSec ? (part.questionCount || 0) : Math.max(1, part.questionCount || 1);
                                       let offset = 0;
-                                      for(let j=0; j<pIdx; j++) offset += (activeSection.subParts![j].questionCount || 0);
-                                      const partIds = selectionForSection.slice(offset, offset + (part.questionCount || 0));
+                                      for (let j = 0; j < pIdx; j++) {
+                                        offset += isMCQSec ? (activeSection.subParts![j].questionCount || 0) : Math.max(1, activeSection.subParts![j].questionCount || 1);
+                                      }
+                                      const partIds = isMCQSec
+                                        ? selectionForSection.slice(offset, offset + partLimit)
+                                        : selectionForSection.filter(id => {
+                                            const item = questionPool.find(qItem => qItem.id === id);
+                                            return item ? matchesType(item.type, part.type || activeSection.type) : false;
+                                          });
+                                      const eligiblePartQuestions = questionPool.filter(q => {
+                                        if (!matchesType(q.type, part.type || activeSection.type)) return false;
+                                        if (part.specificChapters && part.specificChapters.length > 0) {
+                                          const ch = availableChapters.find(c => c.id === q.chapterId);
+                                          if (!ch || !isChapterMandatory(ch.name, part.specificChapters)) return false;
+                                        }
+                                        return true;
+                                      });
                                       return (
                                         <div key={pIdx} className="space-y-2 animate-fadeIn border-l-2 border-gold-500/20 pl-3 mb-4">
                                           <div className="bg-surface-700/50 px-3 py-1.5 border-b border-gold-500/20 flex justify-between items-center rounded-xl">
                                             <div className="flex items-center gap-2 min-w-0">
-                                              <span className="text-[10px] font-black uppercase text-gold-500 tracking-widest shrink-0">{part.type}</span>
-                                              <span className="italic text-theme-text-muted text-[11px] truncate">— {part.label}</span>
+                                              <span className="text-[10px] font-black uppercase text-gold-500 tracking-widest shrink-0">
+                                                {part.isAlternative && pIdx > 0 ? `OR • ${part.type}` : part.type}
+                                              </span>
+                                              {Boolean(part.label?.trim()) && (
+                                                <span className="italic text-theme-text-muted text-[11px] truncate">— {part.label}</span>
+                                              )}
                                             </div>
-                                            <span className="text-[9px] bg-gold-500 text-black px-2 py-0.5 rounded-full font-bold shrink-0">{partIds.length} / {part.questionCount} Selected</span>
+                                            <span className="text-[9px] bg-gold-500 text-black px-2 py-0.5 rounded-full font-bold shrink-0">{partIds.length} / {partLimit} Selected</span>
                                           </div>
-                                          {questionPool.filter(q => matchesType(q.type, part.type || activeSection.type)).map(q => {
+                                          {eligiblePartQuestions.map(q => {
                                               const isSelected = partIds.includes(q.id);
                                               return (
                                                 <div key={q.id} onClick={() => {
@@ -2396,12 +2532,32 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                                                         setSectionSelections(prev => ({ ...prev, [activeTabId!]: currentIds }));
                                                       }
                                                     } else {
-                                                      if (partIds.length >= (part.questionCount || 0)) {
-                                                        alert(`Slot Full! Limit: ${part.questionCount}`);
+                                                      if (partIds.length >= partLimit) {
                                                         return;
                                                       }
-                                                      currentIds.splice(offset + partIds.length, 0, q.id);
-                                                      setSectionSelections(prev => ({ ...prev, [activeTabId!]: currentIds }));
+                                                      if (isMCQSec) {
+                                                        currentIds.splice(offset + partIds.length, 0, q.id);
+                                                        setSectionSelections(prev => ({ ...prev, [activeTabId!]: currentIds }));
+                                                      } else {
+                                                        const nextWithNew = [...currentIds, q.id];
+                                                        // Keep selected IDs cleanly grouped in subPart order
+                                                        const orderedIds: string[] = [];
+                                                        const placed = new Set<string>();
+                                                        activeSection.subParts!.forEach(sp => {
+                                                          nextWithNew.forEach(id => {
+                                                            if (placed.has(id)) return;
+                                                            const qItem = questionPool.find(x => x.id === id);
+                                                            if (qItem && matchesType(qItem.type, sp.type || activeSection.type)) {
+                                                              orderedIds.push(id);
+                                                              placed.add(id);
+                                                            }
+                                                          });
+                                                        });
+                                                        nextWithNew.forEach(id => {
+                                                          if (!placed.has(id)) orderedIds.push(id);
+                                                        });
+                                                        setSectionSelections(prev => ({ ...prev, [activeTabId!]: orderedIds }));
+                                                      }
                                                     }
                                                 }} className={`p-2.5 rounded-xl border flex flex-col gap-1.5 cursor-pointer transition-all ${isSelected ? 'border-gold-500 bg-gold-500/10' : 'border-surface-700 bg-surface-800/40 hover:border-surface-500'}`}>
                                                     <div className="flex items-start gap-2.5">
@@ -2453,8 +2609,8 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                                     return filteredQuestions.map(q => {
                                       const isSelected = activeTabId ? (sectionSelections[activeTabId] || []).includes(q.id) : false;
                                       const hasObjectiveOptions =
-                                        q.type === 'MCQ' ||
-                                        matchesType(q.type, 'MCQ') ||
+                                        isMcqSectionType(q.type) ||
+                                        matchesType(q.type, (is11thEnglishClass(selectedClass, selectedSubject) || is12thEnglishClass(selectedClass, selectedSubject)) ? 'MCQs' : 'MCQ') ||
                                         Boolean(q.options && q.options.length > 0) ||
                                         Boolean(q.optionsUrdu && q.optionsUrdu.length > 0);
                                       return (
@@ -2512,7 +2668,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                            ) : (
                              currentSwappingPool.map(q => {
                                 const isAlreadyInSection = (sectionSelections[swappingSlot.sectionId] || []).includes(q.id);
-                                const isMCQ = q.type === 'MCQ' || matchesType(q.type, 'MCQ');
+                                const isMCQ = isMcqSectionType(q.type) || matchesType(q.type, (is11thEnglishClass(selectedClass, selectedSubject) || is12thEnglishClass(selectedClass, selectedSubject)) ? 'MCQs' : 'MCQ');
                                 return (
                                   <div key={q.id} onClick={() => !isAlreadyInSection && swapQuestionPart(q.id)} className={`p-3 rounded-xl border transition-all ${isAlreadyInSection ? 'opacity-30 border-surface-700 cursor-not-allowed grayscale' : 'border-surface-700 bg-surface-800/60 cursor-pointer hover:border-gold-500 group shadow-md'}`}>
                                      <div className="flex items-start justify-between gap-4">
@@ -2909,11 +3065,11 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                       </div>
                     </div>
 
-                    {/* Scaled A4 Paper Container (Independently Scrollable on Desktop) */}
-                    <div className="flex-1 lg:overflow-y-auto custom-scrollbar p-1.5 sm:p-6 bg-surface-900/60 print:p-0 print:bg-white print:overflow-visible">
+                    {/* Scaled A4 Paper Container (Print-Preview Style Separated Pages) */}
+                    <div className="flex-1 lg:overflow-y-auto custom-scrollbar p-2 sm:p-6 bg-slate-200/75 print:p-0 print:bg-white print:overflow-visible">
                       <div
                         ref={previewOuterRef}
-                        className="a4-preview-outer w-full mx-auto relative overflow-hidden print:overflow-visible"
+                        className={`a4-preview-outer w-full mx-auto relative ${previewScale < 1 ? 'overflow-hidden' : 'overflow-visible'} print:overflow-visible`}
                         style={{
                           maxWidth: papersPerSheet === 2 ? '1123px' : '794px',
                           height: scaledHeight ? `${scaledHeight}px` : 'auto'
@@ -2921,12 +3077,12 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                       >
                         <div
                           ref={previewScalerRef}
-                          className={`a4-preview-scaler mx-auto ${papersPerSheet === 2 ? '' : 'shadow-2xl'} print:shadow-none transition-transform relative group/paper`}
+                          className="a4-preview-scaler mx-auto print:shadow-none transition-transform relative group/paper"
                           style={{
                             width: papersPerSheet === 2 ? '1123px' : '794px',
                             minHeight: 'auto',
                             color: '#000000',
-                            backgroundColor: papersPerSheet === 2 ? 'transparent' : '#ffffff',
+                            backgroundColor: 'transparent',
                             transform: previewScale < 1 ? `scale(${previewScale})` : 'none',
                             transformOrigin: 'top left'
                           }}

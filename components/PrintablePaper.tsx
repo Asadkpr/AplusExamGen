@@ -5,8 +5,16 @@ import { matchesQuestionType } from '../services/questionTypeService';
 import {
   is9thEnglishClass,
   is10thEnglishClass,
+  is11thEnglishClass,
+  is12thEnglishClass,
+  is4thTo8thEnglishClass,
+  isMcqSectionType,
+  isGroupedSubPartSection,
   applyFixed9thEnglishHeadings,
-  applyFixed10thEnglishHeadings
+  applyFixed10thEnglishHeadings,
+  apply11thEnglishPreviewAdjustments,
+  apply12thEnglishPreviewAdjustments,
+  apply4thTo8thEnglishAdjustments
 } from '../services/punjabEnglishBoardPatterns';
 
 interface PrintablePaperProps {
@@ -129,17 +137,70 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
     if (is10thEnglishClass(classLevel, subject)) {
       return applyFixed10thEnglishHeadings(rawSections);
     }
+    if (is11thEnglishClass(classLevel, subject)) {
+      return apply11thEnglishPreviewAdjustments(rawSections);
+    }
+    if (is12thEnglishClass(classLevel, subject)) {
+      return apply12thEnglishPreviewAdjustments(rawSections);
+    }
+    if (is4thTo8thEnglishClass(classLevel, subject)) {
+      return apply4thTo8thEnglishAdjustments(rawSections);
+    }
     return rawSections;
   }, [classLevel, subject, rawSections]);
   const isTwoPerSheet = papersPerSheet === 2 || layoutMode === 2;
+  const isBoardGradeClass = /\b(9|10|11|12)(?:th)?\b/i.test(classLevel || '');
+  const isBoardEnglishPaper =
+    (isBoardGradeClass || is4thTo8thEnglishClass(classLevel, subject)) &&
+    (subject || '').toLowerCase().includes('english');
+  const isBoldPromptHeadingType = (typeStr?: string): boolean => {
+    const t = (typeStr || '').trim().toLowerCase();
+    return (
+      t === 'letter' ||
+      t === 'application' ||
+      t === 'story' ||
+      t === 'dialogue' ||
+      t === 'summary' ||
+      t === 'critical appreciation' ||
+      t === 'critical-appreciation'
+    );
+  };
+  const boardMcqCount = useMemo(() => {
+    const isEng = (subject || '').toLowerCase().includes('english');
+    const is10th = is10thEnglishClass(classLevel, subject);
+    const is11th = is11thEnglishClass(classLevel, subject);
+    const is12th = is12thEnglishClass(classLevel, subject);
+    let count = 0;
+    sections.forEach(sec => {
+      const secQs = questions.filter(
+        q =>
+          q.targetSectionId === sec.id ||
+          (!q.targetSectionId && matchesQuestionType(q.type, sec.type, isEng, is10th, is11th))
+      );
+      if (secQs.length === 0) return;
+      const isObj =
+        isMcqSectionType(sec.type) ||
+        matchesQuestionType(sec.type, (is11th || is12th) ? 'MCQs' : 'MCQ', isEng, is10th, is11th) ||
+        secQs.some(q => (q.options && q.options.length > 0) || (q.optionsUrdu && q.optionsUrdu.length > 0));
+      if (isObj) count += secQs.length;
+    });
+    return count;
+  }, [sections, questions, classLevel, subject]);
+  const shouldKeepMcqsOnPage1 = isBoardGradeClass && boardMcqCount > 0 && boardMcqCount <= 30;
 
   const containerRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
+  const [mcqFitScale, setMcqFitScale] = useState<number>(1);
   const [pageBreakMap, setPageBreakMap] = useState<Record<string, { endedPage: number; nextPage: number; isManual?: boolean }>>({});
   const [pageSummary, setPageSummary] = useState<{ totalPages: number; lastPageUsedPercent: number }>({ totalPages: 1, lastPageUsedPercent: 45 });
   const [anchorLayouts, setAnchorLayouts] = useState<Record<string, { centerOffset: number; wmSize: number }>>({});
   const [bwLogoUrl, setBwLogoUrl] = useState<string>('');
   const [watermarkLogoUrl, setWatermarkLogoUrl] = useState<string>('');
+
+  // Reset MCQ Page-1 auto-fit scale whenever content or layout parameters change
+  useEffect(() => {
+    setMcqFitScale(1);
+  }, [questions, sections, baseFontSize, lineSpacing, medium, headerStyle, pageBreakAfterMCQ, bubbleSheetPosition, showQuestionBorder, classLevel, subject, isTwoPerSheet]);
 
   const normalizeWatermarkLevel = (val?: number): number => {
     if (val === undefined || val === null || Number.isNaN(Number(val))) return 3;
@@ -289,18 +350,18 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
 
   useEffect(() => {
     const calculatePagination = () => {
-      const container = isTwoPerSheet ? measureRef.current : containerRef.current;
+      const container = measureRef.current;
       if (!container) return;
 
       const containerRect = container.getBoundingClientRect();
       if (containerRect.width === 0) return;
 
-      // Scale-invariant safe A4 printable height (252mm content height for 202mm width so browser print never spills before .page-break-before)
+      // Scale-invariant safe A4 printable height (reserves space for top/bottom padding + bottom page-number footer)
       const scaleRatio = containerRect.width / (container.offsetWidth || 794);
-      const a4PageHeightPx = (containerRect.width / 202) * 252;
+      const a4PageHeightPx = (containerRect.width / 794) * 1058;
       const minTopOffsetPx = 40 * scaleRatio;
 
-      // Subtract both screen-only page boundary banners AND repeated page headers so virtual coordinates are 100% pure content
+      // Subtract any screen-only markers or repeated headers if present
       const injectedEls = Array.from(container.querySelectorAll('.page-boundary-marker, .repeated-page-header')) as HTMLElement[];
       const injectedRects = injectedEls.map(m => {
         const r = m.getBoundingClientRect();
@@ -323,20 +384,46 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
         return Math.max(0, virtualY);
       };
 
+      // For 9th, 10th, 11th & 12th class papers, dynamically auto-fit all Objective MCQs onto Page 1
+      if (shouldKeepMcqsOnPage1) {
+        const mcqItems = Array.from(container.querySelectorAll('[data-mcq-page1-item="true"]')) as HTMLElement[];
+        const mcqResizableItems = Array.from(container.querySelectorAll('[data-mcq-page1-resizable="true"]')) as HTMLElement[];
+        if (mcqItems.length > 0) {
+          let firstMcqTop = Infinity;
+          let maxMcqBottom = 0;
+          for (const el of mcqResizableItems.length > 0 ? mcqResizableItems : mcqItems) {
+            const topY = getVirtualY(el.getBoundingClientRect().top - containerRect.top);
+            if (topY < firstMcqTop) firstMcqTop = topY;
+          }
+          for (const el of mcqItems) {
+            const botY = getVirtualY(el.getBoundingClientRect().bottom - containerRect.top);
+            if (botY > maxMcqBottom) maxMcqBottom = botY;
+          }
+          const targetBottomLimit = a4PageHeightPx - 8 * scaleRatio;
+          if (maxMcqBottom > targetBottomLimit && mcqFitScale > 0.58) {
+            const mcqBlockHeight = Math.max(100, maxMcqBottom - firstMcqTop);
+            const availableMcqHeight = Math.max(120, targetBottomLimit - firstMcqTop);
+            const ratio = availableMcqHeight / mcqBlockHeight;
+            const nextScale = Math.max(
+              0.58,
+              Math.min(
+                Number((mcqFitScale - 0.025).toFixed(3)),
+                Number((mcqFitScale * Math.max(0.72, Math.min(0.97, ratio * 0.975))).toFixed(3))
+              )
+            );
+            if (nextScale < mcqFitScale - 0.004) {
+              setMcqFitScale(nextScale);
+              return;
+            }
+          }
+        }
+      }
+
       const mainHeaderEl = container.querySelector('[data-main-paper-header="true"]') as HTMLElement | null;
       const mainHeaderHeightPx = mainHeaderEl
         ? mainHeaderEl.getBoundingClientRect().height
         : 95 * scaleRatio;
       const repeatedHeaderOffsetPx = pageBreakAfterMCQ ? mainHeaderHeightPx : 0;
-
-      const copy1El = container.querySelector('[data-copy-wrapper="0"]') as HTMLElement | null;
-      const copy1PureHeight = copy1El
-        ? Math.max(
-            0,
-            getVirtualY(copy1El.getBoundingClientRect().bottom - containerRect.top) -
-              getVirtualY(copy1El.getBoundingClientRect().top - containerRect.top)
-          )
-        : 0;
 
       const items = Array.from(container.querySelectorAll('[data-block-id]')) as HTMLElement[];
       const newBreakMap: Record<string, { endedPage: number; nextPage: number; isManual?: boolean }> = {};
@@ -350,36 +437,37 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
         if (!blockId) continue;
 
         const isManualBreak = item.getAttribute('data-manual-break') === 'true';
+        const isPage1McqLocked = shouldKeepMcqsOnPage1 && currentPage === 1 && item.getAttribute('data-mcq-page1-item') === 'true';
         const rect = item.getBoundingClientRect();
         const vTop = getVirtualY(rect.top - containerRect.top);
-        const vBottom = getVirtualY(rect.bottom - containerRect.top);
+        let vBottom = getVirtualY(rect.bottom - containerRect.top);
+
+        // If this is the last question of a section with an alternative footer (e.g. Q.8), include the footer height
+        const lastSecKey = item.getAttribute('data-last-q-of');
+        if (lastSecKey) {
+          const secFooterEl = container.querySelector(`[data-section-footer-for="${lastSecKey}"]`) as HTMLElement | null;
+          if (secFooterEl) {
+            vBottom = Math.max(vBottom, getVirtualY(secFooterEl.getBoundingClientRect().bottom - containerRect.top));
+          }
+        }
+
         if (vBottom > maxVirtualBottom) maxVirtualBottom = vBottom;
 
-        if (blockId === 'copy2-root-start') {
-          const fitsBothOnOnePage =
-            currentPage === 1 &&
-            !pageBreakAfterMCQ &&
-            copy1PureHeight > 0 &&
-            copy1PureHeight * 2 + 36 * scaleRatio <= a4PageHeightPx;
-
-          if (!fitsBothOnOnePage) {
-            newBreakMap[blockId] = {
-              endedPage: currentPage,
-              nextPage: currentPage + 1,
-              isManual: true
-            };
-            currentPage += 1;
-            currentPageStartY = vTop;
-          }
+        // Keep all Page-1 MCQs together on Page 1 for 9th–12th class papers
+        if (isPage1McqLocked && !isManualBreak) {
           continue;
         }
 
         const secKey = item.getAttribute('data-section-header-for');
         if (secKey) {
           const firstQEl = container.querySelector(`[data-first-q-of="${secKey}"]`) as HTMLElement | null;
-          const checkBottom = firstQEl
+          const secFooterEl = container.querySelector(`[data-section-footer-for="${secKey}"]`) as HTMLElement | null;
+          let checkBottom = firstQEl
             ? Math.max(vBottom, getVirtualY(firstQEl.getBoundingClientRect().bottom - containerRect.top))
             : vBottom;
+          if (firstQEl && firstQEl.getAttribute('data-last-q-of') === secKey && secFooterEl) {
+            checkBottom = Math.max(checkBottom, getVirtualY(secFooterEl.getBoundingClientRect().bottom - containerRect.top));
+          }
 
           if (isManualBreak) {
             newBreakMap[blockId] = {
@@ -452,24 +540,29 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
         }
         return { totalPages: currentPage, lastPageUsedPercent: usedPercent };
       });
-
-      measureWatermarkAnchors();
     };
 
-    const t1 = setTimeout(calculatePagination, 40);
+    const t1 = setTimeout(calculatePagination, 35);
     const t2 = setTimeout(calculatePagination, 180);
+    const t3 = setTimeout(calculatePagination, 600);
     window.addEventListener('resize', calculatePagination);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && measureRef.current) {
+      observer = new ResizeObserver(() => {
+        calculatePagination();
+      });
+      observer.observe(measureRef.current);
+    }
+
     return () => {
       clearTimeout(t1);
       clearTimeout(t2);
+      clearTimeout(t3);
       window.removeEventListener('resize', calculatePagination);
+      if (observer) observer.disconnect();
     };
-  }, [questions, sections, baseFontSize, lineSpacing, medium, showAnswerKey, headerStyle, pageBreakAfterMCQ, bubbleSheetPosition, showQuestionBorder, classLevel, subject, timeAllowed, objectiveTime, subjectiveTime, paperCode, isTwoPerSheet, measureWatermarkAnchors]);
-
-  useEffect(() => {
-    const t = setTimeout(measureWatermarkAnchors, 25);
-    return () => clearTimeout(t);
-  }, [pageBreakMap, pageSummary.totalPages, isTwoPerSheet, measureWatermarkAnchors]);
+  }, [questions, sections, baseFontSize, lineSpacing, medium, showAnswerKey, headerStyle, pageBreakAfterMCQ, bubbleSheetPosition, showQuestionBorder, classLevel, subject, timeAllowed, objectiveTime, subjectiveTime, paperCode, isTwoPerSheet, shouldKeepMcqsOnPage1, mcqFitScale]);
 
   const getLayoutStyles = (mode: number, baseSize: number) => {
     // Flexible baseSize scaling between 8px and 20px
@@ -481,7 +574,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
         return {
           headerTitle: '14px',
           headerInfo: '10px',
-          sectionTitle: `9px`,
+          sectionTitle: `${Math.round(10 * scale)}px`,
           questionText: `${Math.round(10 * scale)}px`,
           optionText: `${Math.round(9 * scale)}px`,
           spacing: 'space-y-0',
@@ -493,7 +586,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
         return {
           headerTitle: '18px',
           headerInfo: '11px',
-          sectionTitle: `9px`,
+          sectionTitle: `${safeBaseSize}px`,
           questionText: `${safeBaseSize}px`,
           optionText: `${Math.round(12 * scale)}px`,
           spacing: 'space-y-0',
@@ -536,16 +629,66 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
     ? (1.38 + lineSpacing * 0.045).toFixed(2)
     : Math.max(1.24, 1.38 + lineSpacing * 0.012).toFixed(2);
 
+  // Adaptive MCQ Page-1 fit typography & spacing (active only when 9th–12th class MCQs need compaction to stay on Page 1)
+  const effectiveMcqScale = shouldKeepMcqsOnPage1 ? mcqFitScale : 1;
+  const isCompactMcqMode = shouldKeepMcqsOnPage1 && effectiveMcqScale < 0.995;
+  const safeBaseSizeNum = Math.max(8, Math.min(baseFontSize || 13, 20));
+  const mcqQuestionFontSize = isCompactMcqMode
+    ? `${Math.max(8, Number((safeBaseSizeNum * effectiveMcqScale).toFixed(2)))}px`
+    : styles.questionText;
+  const mcqOptionFontSize = isCompactMcqMode
+    ? `${Math.max(7.5, Number((safeBaseSizeNum * effectiveMcqScale * 0.94).toFixed(2)))}px`
+    : styles.optionText;
+  const mcqLineHeightOverride = isCompactMcqMode
+    ? {
+        eng: Math.max(1.03, Number(dynamicLineHeight) - (1 - effectiveMcqScale) * 0.5).toFixed(2),
+        urdu: Math.max(1.15, Number(dynamicUrduLineHeight) - (1 - effectiveMcqScale) * 0.7).toFixed(2)
+      }
+    : undefined;
+  const effectiveMcqPaddingBottom = isCompactMcqMode ? '0px' : mcqPaddingBottom;
+  const effectiveMcqMarginBottom = isCompactMcqMode ? '0px' : mcqMarginBottom;
+  const effectiveMcqGapValue = isCompactMcqMode ? '0px' : mcqGapValue;
+  const effectiveMcqOptionGrid = isCompactMcqMode ? 'grid-cols-2 gap-x-6 gap-y-0' : styles.optionGrid;
+
   // CRITICAL: baseDir follows MEDIUM, not SUBJECT. 
   const baseDir = (medium === 'Urdu') ? 'rtl' : 'ltr';
 
   const cleanText = (val?: string) => (val || '').replace(/\r\n/g, '\n').replace(/\n{2,}/g, '\n').trim();
 
-  const renderQuestionText = (q: Question, counter?: any, textOverride?: string, urduOverride?: string, hideCounter: boolean = false, centerAlign: boolean = false) => {
+  const renderQuestionText = (
+    q: Question,
+    counter?: any,
+    textOverride?: string,
+    urduOverride?: string,
+    hideCounter: boolean = false,
+    centerAlign: boolean = false,
+    lineHeightOverride?: { eng: string; urdu: string },
+    boldHeadingMode: boolean | 'first-line' = false
+  ) => {
+    const activeEngLH = lineHeightOverride?.eng || dynamicLineHeight;
+    const activeUrduLH = lineHeightOverride?.urdu || dynamicUrduLineHeight;
     const rawEngText = cleanText(textOverride || q.text || '');
     const rawUrduText = cleanText(urduOverride || q.textUrdu || '');
     const mainText = rawEngText || rawUrduText;
     const urduText = rawUrduText || rawEngText;
+    const isFullBoldHeading = boldHeadingMode === true;
+    const renderStyledText = (textVal: string) => {
+      if (boldHeadingMode === 'first-line') {
+        if (textVal.includes('\n')) {
+          const nlIdx = textVal.indexOf('\n');
+          const firstLine = textVal.slice(0, nlIdx);
+          const rest = textVal.slice(nlIdx);
+          return (
+            <>
+              <span className="font-bold" style={{ fontWeight: 700 }}>{renderFormattedText(firstLine)}</span>
+              {renderFormattedText(rest)}
+            </>
+          );
+        }
+        return <span className="font-bold" style={{ fontWeight: 700 }}>{renderFormattedText(textVal)}</span>;
+      }
+      return renderFormattedText(textVal);
+    };
     
     const isDualCounter = counter && typeof counter === 'object' && 'eng' in counter && 'urdu' in counter;
     const cEng = isDualCounter ? counter.eng : counter;
@@ -579,21 +722,26 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
       const displayContent = medium === 'Urdu' ? urduText : mainText;
       const counterHasUrdu = typeof cUrdu === 'string' && isUrduText(cUrdu);
       return (
-        <div className={containerClass} style={{ lineHeight: dynamicUrduLineHeight }} dir="rtl">
+        <div className={containerClass} style={{ lineHeight: activeUrduLH }} dir="rtl">
           {!hideCounter && (
             <span
               className={counterClass}
               dir="ltr"
               style={{
                 fontFamily: counterHasUrdu ? urduFontStack : englishFontStack,
-                lineHeight: dynamicUrduLineHeight,
+                lineHeight: activeUrduLH,
                 unicodeBidi: 'isolate'
               }}
             >
               {cUrdu}{suffixUrdu}
             </span>
           )}
-          <span style={{ fontFamily: urduFontStack, lineHeight: dynamicUrduLineHeight }} className="text-black whitespace-pre-wrap block flex-1 min-w-0">{renderFormattedText(displayContent)}</span>
+          <span
+            style={{ fontFamily: urduFontStack, lineHeight: activeUrduLH, fontWeight: isFullBoldHeading ? 700 : undefined }}
+            className={`text-black whitespace-pre-wrap block flex-1 min-w-0 ${isFullBoldHeading ? 'font-bold' : ''}`}
+          >
+            {renderStyledText(displayContent)}
+          </span>
         </div>
       );
     }
@@ -601,17 +749,27 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
     if (medium === 'Both' && rawEngText && rawUrduText && rawEngText !== rawUrduText) {
       return (
         <div className="grid grid-cols-2 gap-3 w-full items-start" dir="ltr">
-          <div className={containerClass} style={{ fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}>
-            {!hideCounter && <span className={counterClass} style={{ lineHeight: dynamicLineHeight }}>{cEng}{suffixEng}</span>}
-            <span className="text-black whitespace-pre-wrap block flex-1 min-w-0" style={{ lineHeight: dynamicLineHeight }}>{renderFormattedText(rawEngText)}</span>
+          <div className={containerClass} style={{ fontFamily: englishFontStack, lineHeight: activeEngLH }}>
+            {!hideCounter && <span className={counterClass} style={{ lineHeight: activeEngLH }}>{cEng}{suffixEng}</span>}
+            <span
+              className={`text-black whitespace-pre-wrap block flex-1 min-w-0 ${isFullBoldHeading ? 'font-bold' : ''}`}
+              style={{ lineHeight: activeEngLH, fontWeight: isFullBoldHeading ? 700 : undefined }}
+            >
+              {renderStyledText(rawEngText)}
+            </span>
           </div>
           <div 
             className={containerClass.replace('flex-row justify-center', 'justify-start')} 
-            style={{ fontFamily: urduFontStack, lineHeight: dynamicUrduLineHeight }} 
+            style={{ fontFamily: urduFontStack, lineHeight: activeUrduLH }} 
             dir="rtl"
           >
-            {!hideCounter && <span className={counterClass} dir="ltr" style={{ fontFamily: englishFontStack, lineHeight: dynamicUrduLineHeight, unicodeBidi: 'isolate' }}>{cUrdu}{suffixUrdu}</span>}
-            <span className="text-black whitespace-pre-wrap block flex-1 min-w-0" style={{ fontFamily: urduFontStack, lineHeight: dynamicUrduLineHeight }}>{renderFormattedText(rawUrduText)}</span>
+            {!hideCounter && <span className={counterClass} dir="ltr" style={{ fontFamily: englishFontStack, lineHeight: activeUrduLH, unicodeBidi: 'isolate' }}>{cUrdu}{suffixUrdu}</span>}
+            <span
+              className={`text-black whitespace-pre-wrap block flex-1 min-w-0 ${isFullBoldHeading ? 'font-bold' : ''}`}
+              style={{ fontFamily: urduFontStack, lineHeight: activeUrduLH, fontWeight: isFullBoldHeading ? 700 : undefined }}
+            >
+              {renderStyledText(rawUrduText)}
+            </span>
           </div>
         </div>
       );
@@ -619,14 +777,136 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
 
     // Default LTR
     return (
-      <div className={containerClass} style={{ lineHeight: dynamicLineHeight }} dir="ltr">
-        {!hideCounter && <span className={counterClass} style={{ lineHeight: dynamicLineHeight }}>{cEng}{suffixEng}</span>}
+      <div className={containerClass} style={{ lineHeight: activeEngLH }} dir="ltr">
+        {!hideCounter && <span className={counterClass} style={{ lineHeight: activeEngLH }}>{cEng}{suffixEng}</span>}
         <span 
-          style={{ fontFamily: englishFontStack, lineHeight: dynamicLineHeight }} 
-          className={`text-black flex-1 min-w-0 ${isParaphrase ? 'italic whitespace-pre-line max-w-[80%] border-l border-r border-black/10 px-8 py-1' : 'whitespace-pre-wrap block'}`}
+          style={{ fontFamily: englishFontStack, lineHeight: activeEngLH, fontWeight: (isFullBoldHeading && !isParaphrase) ? 700 : undefined }} 
+          className={`text-black flex-1 min-w-0 ${isParaphrase ? 'italic whitespace-pre-line max-w-[80%] border-l border-r border-black/10 px-8 py-1' : `whitespace-pre-wrap block ${isFullBoldHeading ? 'font-bold' : ''}`}`}
         >
-          {renderFormattedText(mainText)}
+          {renderStyledText(mainText)}
         </span>
+      </div>
+    );
+  };
+
+  const getGroupedSubPartQuestions = (section: PaperPatternSection, sectionQuestions: Question[]): Question[][] => {
+    const parts = section.subParts || [];
+    if (parts.length === 0) return [];
+    const isEnglishPaperLocal = (subject || '').toLowerCase().includes('english');
+    const partTypes = parts.map(p => (p.type || section.type || '').trim().toLowerCase());
+    const allDistinctTypes = new Set(partTypes).size === parts.length;
+
+    const is10thEnglishLocal = is10thEnglishClass(classLevel, subject);
+    const is11thEnglishLocal = is11thEnglishClass(classLevel, subject);
+    if (allDistinctTypes) {
+      return parts.map(part =>
+        sectionQuestions.filter(q => matchesQuestionType(q.type, part.type || section.type, isEnglishPaperLocal, is10thEnglishLocal, is11thEnglishLocal))
+      );
+    }
+    let cursor = 0;
+    return parts.map(part => {
+      const count = Math.max(1, part.questionCount || 1);
+      const slice = sectionQuestions.slice(cursor, cursor + count);
+      cursor += count;
+      return slice;
+    });
+  };
+
+  const renderInlineTopicsRow = (topicQuestions: Question[], indentClass: string = 'pl-2') => {
+    const normalizedItems: string[] = [];
+    topicQuestions.forEach(q => {
+      let raw = cleanText(q.text || q.textUrdu || '');
+      if (!raw) return;
+      // Strip redundant instruction prefix if stored inside a single combined Essay/Paragraph/Story entry
+      raw = raw.replace(/^\s*write\s+an?\s+(?:essay|paragraph|story)\b[^:\n]*:\s*/i, '').trim();
+      if (!raw) return;
+
+      const lines = raw.split('\n').map(l => l.trim()).filter(Boolean);
+      if (lines.length > 1 && lines.every(l => l.length <= 75)) {
+        normalizedItems.push(...lines);
+      } else {
+        normalizedItems.push(raw);
+      }
+    });
+
+    if (normalizedItems.length === 0) return null;
+
+    // Single combined string that already lists (i) ... (ii) ... inline
+    if (normalizedItems.length === 1 && /\((?:i|a|1)\)\s+.+\((?:ii|b|2)\)/i.test(normalizedItems[0])) {
+      return (
+        <div
+          className="w-full text-center text-black px-2"
+          dir="ltr"
+          style={{ fontSize: styles.questionText, fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}
+        >
+          {renderFormattedText(normalizedItems[0])}
+        </div>
+      );
+    }
+
+    const hasExplicitPrefix = (str: string) => /^\s*(?:\([a-z0-9ivx]+\)|[a-z0-9ivx]+[.)])\s+/i.test(str);
+
+    return (
+      <div
+        className="flex flex-wrap items-baseline justify-center gap-x-10 gap-y-1 w-full text-black px-2"
+        dir="ltr"
+        style={{ fontSize: styles.questionText, fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}
+      >
+        {normalizedItems.map((topic, tIdx) => (
+          <span key={tIdx} className={`inline-flex items-baseline gap-1 ${topic.length <= 48 ? 'whitespace-nowrap' : ''}`}>
+            {!hasExplicitPrefix(topic) && (
+              <span className="font-bold">({String.fromCharCode(97 + tIdx)})</span>
+            )}
+            <span>{renderFormattedText(topic)}</span>
+          </span>
+        ))}
+      </div>
+    );
+  };
+
+  const renderAlternativeFooter = (section: PaperPatternSection) => {
+    if (!section.alternativeFooterText) return null;
+    const altTextClass = isBoardEnglishPaper ? 'font-bold' : '';
+    const altTextStyle = isBoardEnglishPaper ? { fontWeight: 700 as const } : undefined;
+    if (section.alternativeFooterHeader) {
+      return (
+        <div
+          className="mt-1.5 pt-1.5 border-t border-dashed border-black/40 text-black"
+          dir="ltr"
+          style={{ fontSize: styles.questionText, fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}
+        >
+          <div className="text-center font-bold mb-0.5" style={{ fontWeight: 700 }}>
+            {renderFormattedText(section.alternativeFooterHeader)}
+          </div>
+          <div className="flex gap-1.5 items-baseline">
+            {section.alternativeFooterPrefix && (
+              <span className="font-bold shrink-0" style={{ fontWeight: 700 }}>{section.alternativeFooterPrefix}</span>
+            )}
+            <span className={altTextClass} style={altTextStyle}>{renderFormattedText(section.alternativeFooterText)}</span>
+          </div>
+          {section.alternativeFooterTopic && (
+            <div className="text-center font-bold mt-1" style={{ fontWeight: 700 }}>
+              {renderFormattedText(section.alternativeFooterTopic)}
+            </div>
+          )}
+        </div>
+      );
+    }
+    return (
+      <div
+        className="mt-1.5 pt-1.5 border-t border-dashed border-black/40 text-black"
+        dir="ltr"
+        style={{ fontSize: styles.questionText, fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}
+      >
+        <div className="flex gap-1.5 items-baseline">
+          <span className="font-bold shrink-0" style={{ fontWeight: 700 }}>{section.alternativeFooterPrefix || '(Alternative)'}</span>
+          <span className={altTextClass} style={altTextStyle}>{renderFormattedText(section.alternativeFooterText)}</span>
+        </div>
+        {section.alternativeFooterTopic && (
+          <div className="text-center font-bold mt-1" style={{ fontWeight: 700 }}>
+            {renderFormattedText(section.alternativeFooterTopic)}
+          </div>
+        )}
       </div>
     );
   };
@@ -647,7 +927,9 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
     return engOpts.length >= urduOpts.length ? (engOpts.length > 0 ? engOpts : urduOpts) : urduOpts;
   };
 
-  const renderOptionContent = (q: Question, oIdx: number) => {
+  const renderOptionContent = (q: Question, oIdx: number, lineHeightOverride?: { eng: string; urdu: string }) => {
+    const activeEngLH = lineHeightOverride?.eng || dynamicLineHeight;
+    const activeUrduLH = lineHeightOverride?.urdu || dynamicUrduLineHeight;
     const rawEng = cleanText(q.options?.[oIdx] || '');
     const rawUrdu = cleanText(q.optionsUrdu?.[oIdx] || '');
 
@@ -658,7 +940,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
         <span
           style={{
             fontFamily: hasUrdu ? urduFontStack : englishFontStack,
-            lineHeight: hasUrdu ? dynamicUrduLineHeight : dynamicLineHeight,
+            lineHeight: hasUrdu ? activeUrduLH : activeEngLH,
             unicodeBidi: 'isolate'
           }}
           dir={hasUrdu ? 'rtl' : 'ltr'}
@@ -676,7 +958,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
         <span
           style={{
             fontFamily: hasUrdu ? urduFontStack : englishFontStack,
-            lineHeight: hasUrdu ? dynamicUrduLineHeight : dynamicLineHeight,
+            lineHeight: hasUrdu ? activeUrduLH : activeEngLH,
             unicodeBidi: 'isolate'
           }}
           dir={hasUrdu ? 'rtl' : 'ltr'}
@@ -697,7 +979,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
             className="text-left text-black whitespace-pre-wrap inline-block"
             style={{
               fontFamily: hasUrduInEng ? urduFontStack : englishFontStack,
-              lineHeight: hasUrduInEng ? dynamicUrduLineHeight : dynamicLineHeight,
+              lineHeight: hasUrduInEng ? activeUrduLH : activeEngLH,
               unicodeBidi: 'isolate'
             }}
             dir={hasUrduInEng ? 'rtl' : 'ltr'}
@@ -708,7 +990,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
             className="text-right text-[0.9em] text-black whitespace-pre-wrap inline-block"
             style={{
               fontFamily: hasUrduOpt ? urduFontStack : englishFontStack,
-              lineHeight: hasUrduOpt ? dynamicUrduLineHeight : dynamicLineHeight,
+              lineHeight: hasUrduOpt ? activeUrduLH : activeEngLH,
               unicodeBidi: 'isolate'
             }}
             dir={hasUrduOpt ? 'rtl' : 'ltr'}
@@ -725,7 +1007,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
       <span
         style={{
           fontFamily: singleHasUrdu ? urduFontStack : englishFontStack,
-          lineHeight: singleHasUrdu ? dynamicUrduLineHeight : dynamicLineHeight,
+          lineHeight: singleHasUrdu ? activeUrduLH : activeEngLH,
           unicodeBidi: 'isolate'
         }}
         dir={singleHasUrdu ? 'rtl' : 'ltr'}
@@ -750,15 +1032,18 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
 
   // Collect ordered MCQ questions and locate first/last MCQ sections (matching exact type aliases & MCQ options)
   const isEnglishPaperRoot = (subject || '').toLowerCase().includes('english');
+  const is10thEnglishRoot = is10thEnglishClass(classLevel, subject);
+  const is11thEnglishRoot = is11thEnglishClass(classLevel, subject);
+  const is12thEnglishRoot = is12thEnglishClass(classLevel, subject);
   const getSectionQuestionsRoot = (sec: PaperPatternSection): Question[] =>
     questions.filter(
       q =>
         q.targetSectionId === sec.id ||
-        (!q.targetSectionId && matchesQuestionType(q.type, sec.type, isEnglishPaperRoot))
+        (!q.targetSectionId && matchesQuestionType(q.type, sec.type, isEnglishPaperRoot, is10thEnglishRoot, is11thEnglishRoot))
     );
   const isObjectiveSectionRoot = (sec: PaperPatternSection, secQs: Question[]): boolean =>
-    (sec.type || '').toUpperCase() === 'MCQ' ||
-    matchesQuestionType(sec.type, 'MCQ', isEnglishPaperRoot) ||
+    isMcqSectionType(sec.type) ||
+    matchesQuestionType(sec.type, (is11thEnglishRoot || is12thEnglishRoot) ? 'MCQs' : 'MCQ', isEnglishPaperRoot, is10thEnglishRoot, is11thEnglishRoot) ||
     secQs.some(q => (q.options && q.options.length > 0) || (q.optionsUrdu && q.optionsUrdu.length > 0));
 
   let firstMCQSectionId: string | null = null;
@@ -1178,14 +1463,18 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
         ? 6
         : 7;
 
+    const isBelowBubblePage1 = shouldKeepMcqsOnPage1 && blockId.endsWith('mcq-bubble-sheet-below');
+    const compactBubble = isCompactMcqMode && !blockId.endsWith('mcq-bubble-sheet-end');
+
     return (
       <div
         data-block-id={blockId}
+        data-mcq-page1-item={isBelowBubblePage1 ? 'true' : undefined}
         dir="ltr"
-        style={{ fontFamily: englishFontStack, lineHeight: '1.25' }}
-        className="border-[1.5px] border-black rounded-sm px-1.5 py-1 my-1 bg-white text-black break-inside-avoid"
+        style={{ fontFamily: englishFontStack, lineHeight: '1.2' }}
+        className={`border-[1.5px] border-black rounded-sm px-1.5 ${compactBubble ? 'py-0.5 my-0.5' : 'py-1 my-1'} bg-white text-black break-inside-avoid`}
       >
-        <div className="flex items-center justify-between border-b border-black pb-0.5 mb-1 gap-2">
+        <div className={`flex items-center justify-between border-b border-black ${compactBubble ? 'pb-0.5 mb-0.5' : 'pb-0.5 mb-1'} gap-2`}>
           <div className="flex items-center gap-2">
             <span className="font-black uppercase tracking-wider text-[10px] text-black">
               BUBBLE SHEET (MCQs: 1–{totalMCQCount})
@@ -1213,7 +1502,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
         </div>
 
         <div
-          className="grid gap-x-1 gap-y-1"
+          className={`grid gap-x-1 ${compactBubble ? 'gap-y-0.5' : 'gap-y-1'}`}
           style={{ gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))` }}
           dir="ltr"
         >
@@ -1222,7 +1511,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
             return (
               <div
                 key={qNum}
-                className="inline-flex items-center justify-start gap-1 border border-black/30 rounded-[2px] px-1 py-0.5 bg-white"
+                className={`inline-flex items-center justify-start gap-1 border border-black/30 rounded-[2px] px-1 ${compactBubble ? 'py-0' : 'py-0.5'} bg-white`}
               >
                 <span className="font-bold text-[9.5px] text-black shrink-0 text-left leading-none">
                   {qNum}.
@@ -1413,25 +1702,81 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
     );
   };
 
-  const renderFooterBox = (idPrefix: string = '') => {
-    if (isPaidUser) return null;
+  const renderAnswerKeyPageHeader = () => {
+    const showLogo = Boolean(displayLogoUrl && instituteProfile?.showLogoOnPapers);
     return (
-      <div data-block-id={`${idPrefix}paper-footer-block`} className="pt-1 border-t border-gray-200 mt-2 z-10 relative" dir="ltr">
-        <div className="flex justify-between text-[6px] text-gray-400 uppercase font-bold mb-0.5">
-          <span>Aplus ExamGen • v1.0.3</span>
-          <span>By: Nauman Ali</span>
+      <div
+        className="border-b-2 border-black pb-1.5 mb-2.5 relative z-10 text-black"
+        style={{ fontFamily: englishFontStack, lineHeight: '1.3' }}
+        dir="ltr"
+      >
+        <div className="flex items-center justify-between gap-2">
+          {showLogo ? (
+            <div className="w-11 h-11 flex-shrink-0">
+              <img src={displayLogoUrl} alt="Logo" style={{ filter: 'grayscale(100%)' }} className="w-full h-full object-contain grayscale" />
+            </div>
+          ) : (
+            <div className="w-11 h-11 flex-shrink-0 invisible" />
+          )}
+          <div className="flex-grow text-center">
+            <h1 style={{ fontSize: '16px' }} className="font-bold uppercase tracking-tight m-0 text-black">
+              {instituteProfile?.instituteName || 'INSTITUTE NAME'}
+            </h1>
+            <div style={{ fontSize: '12px' }} className="font-black uppercase tracking-widest mt-0.5 text-black">
+              MCQs ANSWER KEY
+            </div>
+          </div>
+          <div className="w-11 h-11 flex-shrink-0 invisible" aria-hidden="true" />
         </div>
-        <div className="text-center text-[8px] text-gray-500 font-medium">
-          Generated by <a href="https://aplusexamgen.netlify.app" target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline decoration-blue-600/30">https://aplusexamgen.netlify.app</a>
+        <div
+          style={{ fontSize: '11px', borderTop: '1px solid #000000' }}
+          className="flex justify-between items-center font-bold pt-1 mt-1 px-1 uppercase text-black"
+        >
+          <span>Class: <span className="font-normal">{classLevel}</span></span>
+          <span>Subject: <span className="font-normal">{subject}</span></span>
+          <span>Total MCQs: <span className="font-normal">{totalMCQCount}</span></span>
+          {paperCode && (
+            <span>
+              Paper Code: <span className="font-bold border border-black px-1 rounded ml-0.5">{paperCode}</span>
+            </span>
+          )}
         </div>
       </div>
     );
   };
 
-  const renderPaperCopy = (copyIndex: number) => {
+  const renderPageFooter = (
+    page: { pageNum: number; isAnswerKeyPage?: boolean },
+    paperPageCount: number
+  ) => (
+    <div
+      className="mt-auto pt-1.5 border-t border-black/30 flex items-center justify-between gap-2 relative z-10 text-black shrink-0"
+      style={{ fontFamily: englishFontStack, lineHeight: '1.2' }}
+      dir="ltr"
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        {!isPaidUser ? (
+          <span className="text-[8px] text-gray-500 uppercase font-bold tracking-wide truncate">
+            Aplus ExamGen • v1.0.3 • By: Nauman Ali
+          </span>
+        ) : page.isAnswerKeyPage ? (
+          <span className="text-[9px] font-bold uppercase tracking-wider text-black">
+            MCQ Answer Key
+          </span>
+        ) : null}
+      </div>
+      <div className="ml-auto text-right font-bold text-[10px] text-black tracking-wide whitespace-nowrap">
+        {page.isAnswerKeyPage
+          ? `Answer Key • Page ${page.pageNum}`
+          : `Page ${page.pageNum} of ${paperPageCount}`}
+      </div>
+    </div>
+  );
+
+  const renderPaperCopy = (copyIndex: number, isMeasurePass: boolean = false) => {
     const idPrefix = copyIndex === 0 ? '' : `copy${copyIndex + 1}-`;
     const isSecondCopy = copyIndex === 1;
-    const copy2Break = isSecondCopy ? pageBreakMap['copy2-root-start'] : undefined;
+    const copy2Break = !isMeasurePass && isSecondCopy ? pageBreakMap['copy2-root-start'] : undefined;
     let runningMCQCounter = 0;
 
     return (
@@ -1441,7 +1786,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
         className={`relative w-full ${copy2Break ? 'page-break-before print:pt-2' : ''}`}
       >
         {/* FIRST PAGE OF THIS COPY WATERMARK */}
-        {renderPageWatermark(`copy${copyIndex}-page1`)}
+        {!isMeasurePass && renderPageWatermark(`copy${copyIndex}-page1`)}
 
         {/* HEADER BLOCK */}
         <div
@@ -1460,7 +1805,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
               const isEnglishPaper = (subject || '').toLowerCase().includes('english');
               const sectionQuestions = questions.filter(q => 
                 q.targetSectionId === section.id || 
-                (!q.targetSectionId && matchesQuestionType(q.type, section.type, isEnglishPaper))
+                (!q.targetSectionId && matchesQuestionType(q.type, section.type, isEnglishPaper, is10thEnglishRoot, is11thEnglishRoot))
               );
               if (sectionQuestions.length === 0) return null;
               
@@ -1475,28 +1820,46 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                   
               const showHeading = Boolean(actualHeading) && actualHeading !== prevActualHeading;
               
+              const normalizedSecType = (section.type || '').trim().toLowerCase();
+              const is10thEnglishPaper = is10thEnglishClass(classLevel, subject);
+              const is11thEnglishPaper = is11thEnglishClass(classLevel, subject);
               const isIdioms = section.type === 'Idioms';
               const isSentences = section.type === 'Sentences';
               const isVoice = section.type === 'Voice';
-              const isGridSection = isIdioms || isSentences || isVoice;
+              const is10thNarrationGrid = is10thEnglishPaper && (normalizedSecType === 'narration' || normalizedSecType === 'narrations');
+              const isPairOfWordsGrid = (is10thEnglishPaper || is11thEnglishPaper) && (normalizedSecType === 'pair of words' || normalizedSecType === 'pairs');
+              const isGridSection = isIdioms || isSentences || isVoice || is10thNarrationGrid || isPairOfWordsGrid;
+              const centerGridItems = isIdioms || isSentences || isVoice;
               
               // 🔹 Detect if primary section content is Urdu (for single-medium English/Urdu papers)
               const containsUrdu = sectionQuestions.some(q => isUrduText(q.text || q.textUrdu || ''));
               const gridDir = (medium === 'Urdu' || (medium === 'English' && containsUrdu)) ? 'rtl' : 'ltr';
 
-              const gridCols = isIdioms ? 'grid-cols-4' : ((isSentences || isVoice) ? 'grid-cols-3' : ''); 
+              const gridCols = isIdioms
+                ? 'grid-cols-4'
+                : is10thNarrationGrid
+                ? 'grid-cols-2'
+                : (isSentences || isVoice || isPairOfWordsGrid)
+                ? 'grid-cols-3'
+                : '';
 
               const skipNumbering =
                 (section as any).hideMainNumbering ||
                 Boolean(section.hideMainHeading || section.firstPartPrefix) ||
                 Boolean(section.title && section.title.match(/^[Q|سوال]/));
 
-              // 🔹 DYNAMIC FONT SIZE RESOLUTION
-              const customTitleSize = section.titleFontSize ? `${section.titleFontSize}px` : styles.sectionTitle;
+              const isObjectiveSection =
+                isMcqSectionType(section.type) ||
+                sectionQuestions.some(q => getNonEmptyOptions(q.options).length > 0 || getNonEmptyOptions(q.optionsUrdu).length > 0);
+
+              // Unified heading font size matching data questions and sub-part instructions
+              const customTitleSize = isObjectiveSection ? mcqQuestionFontSize : styles.questionText;
               const isBreakSection = Boolean(pageBreakAfterMCQ && section.id === firstSubjectiveSectionId);
               const secIdKey = `${idPrefix}sec-${idx}`;
               const secHeaderBlockId = `${idPrefix}sec-header-${idx}`;
-              const secHeaderBreak = pageBreakMap[secHeaderBlockId] || (isBreakSection ? { endedPage: 1, nextPage: 2, isManual: true } : undefined);
+              const secHeaderBreak = isMeasurePass
+                ? undefined
+                : (pageBreakMap[secHeaderBlockId] || (isBreakSection ? { endedPage: 1, nextPage: 2, isManual: true } : undefined));
 
               // Build flat list of question items for this section so mid-section page breaks close the border box cleanly and repeat the header on the new page
               const questionItems: {
@@ -1504,10 +1867,6 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                 qBreak?: { endedPage: number; nextPage: number; isManual?: boolean };
                 node: React.ReactNode;
               }[] = [];
-
-              const isObjectiveSection =
-                section.type.toUpperCase() === 'MCQ' ||
-                sectionQuestions.some(q => getNonEmptyOptions(q.options).length > 0 || getNonEmptyOptions(q.optionsUrdu).length > 0);
 
               if (isObjectiveSection) {
                 if (section.subParts && section.subParts.length > 0) {
@@ -1535,11 +1894,11 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                         const engLen = cleanText(q.options?.[oIdx] || opt).length;
                         const urdLen = cleanText(q.optionsUrdu?.[oIdx] || opt).length;
                         const activeLen = medium === 'Urdu' ? (urdLen || engLen) : (engLen || urdLen);
-                        return activeLen > 24;
+                        return activeLen > (isCompactMcqMode ? 28 : 24);
                       });
                       const singleMediumLayoutClass = hasLongOption
-                        ? 'flex flex-wrap items-baseline gap-x-12 gap-y-1'
-                        : 'grid grid-cols-4 gap-x-6 gap-y-1 w-full';
+                        ? (isCompactMcqMode ? 'flex flex-wrap items-baseline gap-x-6 gap-y-0' : 'flex flex-wrap items-baseline gap-x-12 gap-y-1')
+                        : (isCompactMcqMode ? 'grid grid-cols-4 gap-x-4 gap-y-0 w-full' : 'grid grid-cols-4 gap-x-6 gap-y-1 w-full');
 
                       questionItems.push({
                         qBlockId,
@@ -1549,17 +1908,24 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                             key={qBlockId}
                             data-block-id={qBlockId}
                             data-first-q-of={isFirstInSec ? secIdKey : undefined}
+                            data-mcq-page1-item={shouldKeepMcqsOnPage1 ? 'true' : undefined}
+                            data-mcq-page1-resizable={shouldKeepMcqsOnPage1 ? 'true' : undefined}
                             style={{
-                              fontSize: styles.questionText,
-                              paddingBottom: isLastInPart ? '0px' : mcqPaddingBottom,
-                              marginBottom: isLastInPart ? '0px' : mcqMarginBottom
+                              fontSize: mcqQuestionFontSize,
+                              paddingBottom: isLastInPart ? '0px' : effectiveMcqPaddingBottom,
+                              marginBottom: isLastInPart ? '0px' : effectiveMcqMarginBottom
                             }}
                             className="break-inside-avoid"
                           >
                             {pqIdx === 0 && Boolean(part.label) && (
                               <div
-                                style={{ fontSize: styles.questionText }}
-                                className={`font-bold italic mb-1 mt-0.5 opacity-90 border-l-4 border-black pl-2 text-black ${
+                                style={{
+                                  fontSize: mcqQuestionFontSize,
+                                  fontFamily: isPartUrdu ? urduFontStack : englishFontStack,
+                                  lineHeight: mcqLineHeightOverride ? (isPartUrdu ? mcqLineHeightOverride.urdu : mcqLineHeightOverride.eng) : (isPartUrdu ? dynamicUrduLineHeight : dynamicLineHeight),
+                                  fontWeight: 700
+                                }}
+                                className={`font-bold ${isBoardEnglishPaper ? '' : 'italic opacity-90 '} ${isCompactMcqMode ? 'mb-0 mt-0' : 'mb-1 mt-0.5'} border-l-4 border-black pl-2 text-black ${
                                   isPartUrdu ? 'font-urdu text-right border-l-0 border-r-4 pr-2' : ''
                                 }`}
                                 dir={isPartUrdu ? 'rtl' : 'ltr'}
@@ -1567,15 +1933,15 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                                 {renderFormattedText(part.label)}
                               </div>
                             )}
-                            <div className="font-semibold w-full text-black">{renderQuestionText(q, runningMCQCounter)}</div>
+                            <div className="font-semibold w-full text-black">{renderQuestionText(q, runningMCQCounter, undefined, undefined, false, false, mcqLineHeightOverride)}</div>
                             <div
-                              className={`${isDualRow ? `grid ${styles.optionGrid}` : singleMediumLayoutClass} ${
+                              className={`${isDualRow ? `grid ${effectiveMcqOptionGrid}` : singleMediumLayoutClass} ${
                                 qOptDir === 'rtl' ? 'pr-4' : 'pl-4'
-                              } mt-0.5`}
+                              } ${isCompactMcqMode ? 'mt-0' : 'mt-0.5'}`}
                               dir={qOptDir}
                             >
                               {activeOptions.map((_, oIdx) => (
-                                <div key={oIdx} style={{ fontSize: styles.optionText }} className="inline-flex items-baseline gap-1.5">
+                                <div key={oIdx} style={{ fontSize: mcqOptionFontSize }} className="inline-flex items-baseline gap-1.5">
                                   <span
                                     className="font-bold text-black shrink-0 inline-block"
                                     dir="ltr"
@@ -1583,7 +1949,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                                   >
                                     ({String.fromCharCode(65 + oIdx)})
                                   </span>
-                                  <div className="inline-block">{renderOptionContent(q, oIdx)}</div>
+                                  <div className="inline-block">{renderOptionContent(q, oIdx, mcqLineHeightOverride)}</div>
                                 </div>
                               ))}
                             </div>
@@ -1609,11 +1975,11 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                       const engLen = cleanText(q.options?.[oIdx] || opt).length;
                       const urdLen = cleanText(q.optionsUrdu?.[oIdx] || opt).length;
                       const activeLen = medium === 'Urdu' ? (urdLen || engLen) : (engLen || urdLen);
-                      return activeLen > 24;
+                      return activeLen > (isCompactMcqMode ? 28 : 24);
                     });
                     const singleMediumLayoutClass = hasLongOption
-                      ? 'flex flex-wrap items-baseline gap-x-12 gap-y-1'
-                      : 'grid grid-cols-4 gap-x-6 gap-y-1 w-full';
+                      ? (isCompactMcqMode ? 'flex flex-wrap items-baseline gap-x-6 gap-y-0' : 'flex flex-wrap items-baseline gap-x-12 gap-y-1')
+                      : (isCompactMcqMode ? 'grid grid-cols-4 gap-x-4 gap-y-0 w-full' : 'grid grid-cols-4 gap-x-6 gap-y-1 w-full');
 
                     questionItems.push({
                       qBlockId,
@@ -1623,22 +1989,24 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                           key={qBlockId}
                           data-block-id={qBlockId}
                           data-first-q-of={isFirstInSec ? secIdKey : undefined}
+                          data-mcq-page1-item={shouldKeepMcqsOnPage1 ? 'true' : undefined}
+                          data-mcq-page1-resizable={shouldKeepMcqsOnPage1 ? 'true' : undefined}
                           style={{
-                            fontSize: styles.questionText,
-                            paddingBottom: isLastMCQ ? '0px' : mcqPaddingBottom,
-                            marginBottom: isLastMCQ ? '0px' : mcqMarginBottom
+                            fontSize: mcqQuestionFontSize,
+                            paddingBottom: isLastMCQ ? '0px' : effectiveMcqPaddingBottom,
+                            marginBottom: isLastMCQ ? '0px' : effectiveMcqMarginBottom
                           }}
                           className="break-inside-avoid"
                         >
-                          <div className="font-semibold w-full text-black">{renderQuestionText(q, runningMCQCounter)}</div>
+                          <div className="font-semibold w-full text-black">{renderQuestionText(q, runningMCQCounter, undefined, undefined, false, false, mcqLineHeightOverride)}</div>
                           <div
-                            className={`${isDualRow ? `grid ${styles.optionGrid}` : singleMediumLayoutClass} ${
+                            className={`${isDualRow ? `grid ${effectiveMcqOptionGrid}` : singleMediumLayoutClass} ${
                               qOptDir === 'rtl' ? 'pr-4' : 'pl-4'
-                            } mt-0.5`}
+                            } ${isCompactMcqMode ? 'mt-0' : 'mt-0.5'}`}
                             dir={qOptDir}
                           >
                             {activeOptions.map((_, oIdx) => (
-                              <div key={oIdx} style={{ fontSize: styles.optionText }} className="inline-flex items-baseline gap-1.5">
+                              <div key={oIdx} style={{ fontSize: mcqOptionFontSize }} className="inline-flex items-baseline gap-1.5">
                                 <span
                                   className="font-bold text-black shrink-0 inline-block"
                                   dir="ltr"
@@ -1646,7 +2014,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                                 >
                                   ({String.fromCharCode(65 + oIdx)})
                                 </span>
-                                <div className="inline-block">{renderOptionContent(q, oIdx)}</div>
+                                <div className="inline-block">{renderOptionContent(q, oIdx, mcqLineHeightOverride)}</div>
                               </div>
                             ))}
                           </div>
@@ -1655,9 +2023,121 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                     });
                   });
                 }
+              } else if (isGroupedSubPartSection(section)) {
+                const groupedParts = getGroupedSubPartQuestions(section, sectionQuestions);
+                const qBlockId = `${idPrefix}q-${idx}-0`;
+                questionItems.push({
+                  qBlockId,
+                  qBreak: undefined,
+                  node: (
+                    <div
+                      key={qBlockId}
+                      data-block-id={qBlockId}
+                      data-first-q-of={secIdKey}
+                      className="break-inside-avoid space-y-0"
+                    >
+                      {section.subParts!.map((part, pIdx) => {
+                        const partQs = groupedParts[pIdx] || [];
+                        if (partQs.length === 0) return null;
+                        const isLastSubPart = pIdx === section.subParts!.length - 1;
+                        const partTypeUpper = (part.type || section.type || '').trim().toUpperCase();
+                        const isInlineTopicPart = isEnglishPaper && (
+                          ['ESSAY', 'PARAGRAPH'].includes(partTypeUpper) ||
+                          (is11thEnglishPaper && partTypeUpper === 'STORY')
+                        );
+                        const showHeadingLabel = Boolean(part.label?.trim());
+
+                        return (
+                          <React.Fragment key={part.id || pIdx}>
+                            {part.isAlternative && pIdx > 0 && (
+                              <div
+                                className="w-full text-center my-1 font-black italic uppercase tracking-[0.4em] text-black"
+                                style={{ fontSize: `calc(${styles.questionText} * 0.95)`, lineHeight: '1.15' }}
+                              >
+                                (OR)
+                              </div>
+                            )}
+                            <div
+                              style={{
+                                fontSize: styles.questionText,
+                                marginBottom: isLastSubPart ? '0px' : subPartMarginBottom
+                              }}
+                              className={`flex gap-1.5 items-start ${part.isAlternative ? 'mt-0.5' : ''}`}
+                            >
+                              <div className="flex-grow min-w-0">
+                                {showHeadingLabel && (
+                                  <div
+                                    className={`font-bold text-black mb-1 ${isUrduText(part.label) ? 'font-urdu text-right' : ''}`}
+                                    dir={isUrduText(part.label) ? 'rtl' : 'ltr'}
+                                    style={{
+                                      fontSize: styles.questionText,
+                                      fontFamily: isUrduText(part.label) ? urduFontStack : englishFontStack,
+                                      lineHeight: isUrduText(part.label) ? dynamicUrduLineHeight : dynamicLineHeight,
+                                      fontWeight: 700
+                                    }}
+                                  >
+                                    {renderFormattedText(part.label)}
+                                  </div>
+                                )}
+                                {isInlineTopicPart ? (
+                                  renderInlineTopicsRow(partQs, 'pl-3')
+                                ) : (
+                                  <div className="space-y-0.5 pl-3">
+                                    {partQs.map((pq, pqIdx) => (
+                                      <div key={pq.id || pqIdx}>
+                                        {renderQuestionText(
+                                          pq,
+                                          partQs.length > 1 ? `(${String.fromCharCode(97 + pqIdx)})` : '',
+                                          undefined,
+                                          undefined,
+                                          partQs.length === 1,
+                                          false,
+                                          undefined,
+                                          isBoardEnglishPaper && isBoldPromptHeadingType(part.type || section.type)
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                              {!section.hideSubPartMarks && (
+                                <span className="text-[0.8em] font-bold whitespace-nowrap ml-2 text-black shrink-0" style={{ lineHeight: dynamicLineHeight }}>
+                                  ({part.marks})
+                                </span>
+                              )}
+                            </div>
+                          </React.Fragment>
+                        );
+                      })}
+                    </div>
+                  )
+                });
+              } else if (
+                isEnglishPaper &&
+                (!section.subParts || section.subParts.length === 0) &&
+                (
+                  ['ESSAY', 'PARAGRAPH'].includes((section.type || '').trim().toUpperCase()) ||
+                  (is11thEnglishPaper && (section.type || '').trim().toUpperCase() === 'STORY')
+                )
+              ) {
+                const qBlockId = `${idPrefix}q-${idx}-0`;
+                questionItems.push({
+                  qBlockId,
+                  qBreak: undefined,
+                  node: (
+                    <div
+                      key={qBlockId}
+                      data-block-id={qBlockId}
+                      data-first-q-of={secIdKey}
+                      className="break-inside-avoid w-full"
+                    >
+                      {renderInlineTopicsRow(sectionQuestions, 'pl-3')}
+                    </div>
+                  )
+                });
               } else {
                 const partsPerQuestion = (section.subParts && section.subParts.length > 0) ? section.subParts.length : 1;
-                const totalUnits = Math.floor(sectionQuestions.length / partsPerQuestion);
+                const totalUnits = Math.ceil(sectionQuestions.length / partsPerQuestion);
                 Array.from({ length: totalUnits }).forEach((_, qIdx) => {
                   localQuestionCounter++;
                   const isFirstInSec = qIdx === 0;
@@ -1683,6 +2163,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                         key={qBlockId}
                         data-block-id={qBlockId}
                         data-first-q-of={isFirstInSec ? secIdKey : undefined}
+                        data-last-q-of={isLastUnit ? secIdKey : undefined}
                         className="break-inside-avoid"
                         style={{
                           paddingBottom: (isGridSection || isLastUnit) ? '0px' : questionPaddingBottom,
@@ -1698,7 +2179,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                             )}
 
                             {section.type === 'Passage' && (
-                              <div className="font-bold underline ml-4 mb-1 mt-1 text-[0.9em] text-black" style={{ fontSize: styles.questionText }}>
+                              <div className="font-bold underline ml-4 mb-1 mt-1 text-black" style={{ fontSize: styles.questionText, fontFamily: englishFontStack, fontWeight: 700 }}>
                                 Questions:
                               </div>
                             )}
@@ -1750,12 +2231,21 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                                 return (
                                   <React.Fragment key={pIdx}>
                                     {part.isAlternative && pIdx > 0 && (
-                                      <div
-                                        className="w-full text-center my-1 font-black italic uppercase tracking-[0.4em] text-black"
-                                        style={{ fontSize: `calc(${styles.questionText} * 0.95)`, lineHeight: '1.15' }}
-                                      >
-                                        (OR)
-                                      </div>
+                                      is11thEnglishPaper && normalizedSecType === 'letter' ? (
+                                        <div
+                                          className="w-full text-center my-1 font-bold uppercase tracking-wider text-black"
+                                          style={{ fontSize: styles.questionText, lineHeight: '1.2' }}
+                                        >
+                                          OR
+                                        </div>
+                                      ) : (
+                                        <div
+                                          className="w-full text-center my-1 font-black italic uppercase tracking-[0.4em] text-black"
+                                          style={{ fontSize: `calc(${styles.questionText} * 0.95)`, lineHeight: '1.15' }}
+                                        >
+                                          (OR)
+                                        </div>
+                                      )
                                     )}
                                     <div
                                       style={{
@@ -1767,9 +2257,14 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                                       <div className="flex-grow min-w-0">
                                         {hasBlockInstruction && (
                                           <div
-                                            className="font-bold text-black mb-1"
-                                            dir="ltr"
-                                            style={{ fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}
+                                            className={`font-bold text-black mb-1 ${isUrduText(part.label) ? 'font-urdu text-right' : ''}`}
+                                            dir={isUrduText(part.label) ? 'rtl' : 'ltr'}
+                                            style={{
+                                              fontSize: styles.questionText,
+                                              fontFamily: isUrduText(part.label) ? urduFontStack : englishFontStack,
+                                              lineHeight: isUrduText(part.label) ? dynamicUrduLineHeight : dynamicLineHeight,
+                                              fontWeight: 700
+                                            }}
                                           >
                                             {pIdx === 0 && section.firstPartPrefix ? `${section.firstPartPrefix} ` : ''}
                                             {renderFormattedText(part.label)}
@@ -1781,7 +2276,9 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                                           undefined,
                                           undefined,
                                           shouldHideSubCounter,
-                                          isGridSection
+                                          centerGridItems,
+                                          undefined,
+                                          isBoardEnglishPaper && !isParaphrase && isBoldPromptHeadingType(part.type || section.type)
                                         )}
                                       </div>
                                       {!section.hideSubPartMarks && (
@@ -1804,7 +2301,11 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                                 undefined,
                                 undefined,
                                 Boolean(section.firstPartPrefix && !isFirstInSec),
-                                isGridSection
+                                centerGridItems,
+                                undefined,
+                                isBoardEnglishPaper && isBoldPromptHeadingType(section.type)
+                                  ? ((section.type || '').trim().toLowerCase().includes('critical') ? 'first-line' : true)
+                                  : false
                               )}
                             </div>
                             {!section.hideSubPartMarks && (subject || '').toLowerCase().includes('english') && !isGridSection && (
@@ -1821,27 +2322,31 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
               }
 
               const chunks: typeof questionItems[] = [];
-              questionItems.forEach((item, itemIdx) => {
-                if (itemIdx === 0 || !item.qBreak) {
-                  if (chunks.length === 0) chunks.push([]);
-                  chunks[chunks.length - 1].push(item);
-                } else {
-                  chunks.push([item]);
-                }
-              });
+              if (isMeasurePass) {
+                if (questionItems.length > 0) chunks.push(questionItems);
+              } else {
+                questionItems.forEach((item, itemIdx) => {
+                  if (itemIdx === 0 || !item.qBreak) {
+                    if (chunks.length === 0) chunks.push([]);
+                    chunks[chunks.length - 1].push(item);
+                  } else {
+                    chunks.push([item]);
+                  }
+                });
+              }
 
               const questionsWrapperClass =
                 isObjectiveSection
                   ? 'grid grid-cols-1 text-black'
                   : isGridSection
-                  ? `grid ${gridCols} gap-x-4 gap-y-0.5`
+                  ? `grid ${gridCols} ${is10thNarrationGrid ? 'gap-x-5 gap-y-1' : isPairOfWordsGrid ? 'gap-x-4 gap-y-1' : 'gap-x-4 gap-y-0.5'}`
                   : 'text-black';
-              const questionsWrapperStyle = isObjectiveSection ? { gap: mcqGapValue } : undefined;
+              const questionsWrapperStyle = isObjectiveSection ? { gap: effectiveMcqGapValue } : undefined;
               const questionsWrapperDir = isObjectiveSection ? baseDir : gridDir;
 
               return (
                 <React.Fragment key={`${idPrefix}${section.id || idx}`}>
-                  {secHeaderBreak && (
+                  {!isMeasurePass && secHeaderBreak && (
                     <PageBoundaryBanner
                       endedPage={secHeaderBreak.endedPage}
                       nextPage={secHeaderBreak.nextPage}
@@ -1851,12 +2356,12 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                   <div
                     style={{
                       marginBottom: idx < sections.length - 1 ? sectionMarginBottom : '0px',
-                      ...(secHeaderBreak ? { pageBreakBefore: 'always', breakBefore: 'page' } : {})
+                      ...(!isMeasurePass && secHeaderBreak ? { pageBreakBefore: 'always', breakBefore: 'page' } : {})
                     }}
-                    className={secHeaderBreak ? 'page-break-before print:pt-2' : ''}
+                    className={!isMeasurePass && secHeaderBreak ? 'page-break-before print:pt-2' : ''}
                   >
-                    {secHeaderBreak && renderPageWatermark(`break-${secHeaderBlockId}`)}
-                    {secHeaderBreak && pageBreakAfterMCQ && (
+                    {!isMeasurePass && secHeaderBreak && renderPageWatermark(`break-${secHeaderBlockId}`)}
+                    {!isMeasurePass && secHeaderBreak && pageBreakAfterMCQ && (
                       <div className="repeated-page-header mb-1.5">
                         {renderPaperHeader(isObjectiveSection ? 'objective' : 'subjective')}
                       </div>
@@ -1872,8 +2377,9 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                             isUrduText(actualHeading) ? 'font-urdu' : ''
                           }`}
                           style={{
-                            fontSize: styles.sectionTitle,
+                            fontSize: customTitleSize,
                             lineHeight: '1.3',
+                            fontWeight: 700,
                             fontFamily: isUrduText(actualHeading) ? urduFontStack : englishFontStack
                           }}
                           dir={isUrduText(actualHeading) ? 'rtl' : 'ltr'}
@@ -1884,40 +2390,40 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                       )}
                     </div>
 
-                    {bubbleSheetPosition === 'above_mcq' && section.id === firstMCQSectionId && renderBubbleSheet(`${idPrefix}mcq-bubble-sheet-above`)}
+                    {bubbleSheetPosition === 'above_mcq' && section.id === firstMCQSectionId && (isMeasurePass ? renderBubbleSheetBox(`${idPrefix}mcq-bubble-sheet-above`) : renderBubbleSheet(`${idPrefix}mcq-bubble-sheet-above`))}
 
                     {/* First page chunk of this section */}
                     <div className={showQuestionBorder ? 'border-[1.5px] border-black px-2 py-1 rounded-sm' : 'px-0.5 py-0.5'}>
                       {!section.hideMainHeading && Boolean(section.title?.trim() || section.titleUrdu?.trim()) && (
                         <div
-                          style={{ fontSize: customTitleSize, lineHeight: '1.45' }}
+                          style={{ fontSize: customTitleSize, lineHeight: '1.4', fontWeight: 700, fontFamily: englishFontStack }}
                           className={`font-bold mb-1 ${showQuestionBorder ? 'border-b-[1.5px] border-black pb-1' : 'pb-0.5'} pt-0.5 text-black`}
                         >
                           {medium === 'Both' && section.titleUrdu ? (
                             <div className="flex flex-col w-full">
                               <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-                                <div className="text-left" dir="ltr" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }}>
-                                  <h3 className={`${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`}>{renderFormattedText(section.title?.trim())}</h3>
+                                <div className="text-left font-bold" dir="ltr" style={{ fontSize: customTitleSize, fontFamily: englishFontStack, lineHeight: '1.35', fontWeight: 700 }}>
+                                  <h3 className={`font-bold ${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`} style={{ fontSize: customTitleSize, fontFamily: englishFontStack, fontWeight: 700 }}>{renderFormattedText(section.title?.trim())}</h3>
                                 </div>
-                                <div className="text-center font-bold whitespace-nowrap px-2" dir="ltr" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }}>
+                                <div className="text-center font-bold whitespace-nowrap px-2" dir="ltr" style={{ fontSize: customTitleSize, fontFamily: englishFontStack, lineHeight: '1.35', fontWeight: 700 }}>
                                   {getMarksCalc(section, false)}
                                 </div>
-                                <div className="text-right font-urdu whitespace-pre-wrap" style={{ fontFamily: urduFontStack, lineHeight: '1.5' }} dir="rtl">
+                                <div className="text-right font-bold font-urdu whitespace-pre-wrap" style={{ fontSize: customTitleSize, fontFamily: urduFontStack, lineHeight: '1.5', fontWeight: 700 }} dir="rtl">
                                   {renderFormattedText(section.titleUrdu?.trim())}
                                 </div>
                               </div>
                             </div>
                           ) : medium === 'Urdu' ? (
-                            <div className="flex justify-between items-center font-urdu" style={{ fontFamily: urduFontStack, lineHeight: '1.5' }} dir="rtl">
-                              <h3 className={`${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`}>{renderFormattedText((section.titleUrdu || section.title)?.trim())}</h3>
-                              <div className="font-bold whitespace-nowrap" dir="ltr" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }}>
+                            <div className="flex justify-between items-center font-bold font-urdu" style={{ fontSize: customTitleSize, fontFamily: urduFontStack, lineHeight: '1.5', fontWeight: 700 }} dir="rtl">
+                              <h3 className={`font-bold ${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`} style={{ fontSize: customTitleSize, fontFamily: urduFontStack, fontWeight: 700 }}>{renderFormattedText((section.titleUrdu || section.title)?.trim())}</h3>
+                              <div className="font-bold whitespace-nowrap" dir="ltr" style={{ fontSize: customTitleSize, fontFamily: englishFontStack, lineHeight: '1.35', fontWeight: 700 }}>
                                 {getMarksCalc(section, true)}
                               </div>
                             </div>
                           ) : (
-                            <div className="flex justify-between items-center" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }} dir="ltr">
-                              <h3 className={`${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`}>{renderFormattedText(section.title?.trim())}</h3>
-                              <div className="font-bold whitespace-nowrap">
+                            <div className="flex justify-between items-center font-bold" style={{ fontSize: customTitleSize, fontFamily: englishFontStack, lineHeight: '1.35', fontWeight: 700 }} dir="ltr">
+                              <h3 className={`font-bold ${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`} style={{ fontSize: customTitleSize, fontFamily: englishFontStack, fontWeight: 700 }}>{renderFormattedText(section.title?.trim())}</h3>
+                              <div className="font-bold whitespace-nowrap" style={{ fontSize: customTitleSize, fontFamily: englishFontStack, fontWeight: 700 }}>
                                 {getMarksCalc(section, false)}
                               </div>
                             </div>
@@ -1930,19 +2436,14 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                       </div>
 
                       {chunks.length <= 1 && Boolean(section.alternativeFooterText) && (
-                        <div
-                          className="mt-1.5 pt-1 border-t border-dashed border-black/40 text-black flex gap-2 items-baseline"
-                          dir="ltr"
-                          style={{ fontSize: styles.questionText, fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}
-                        >
-                          <span className="font-bold shrink-0">(Alternative)</span>
-                          <span>{renderFormattedText(section.alternativeFooterText!)}</span>
+                        <div data-section-footer-for={secIdKey}>
+                          {renderAlternativeFooter(section)}
                         </div>
                       )}
                     </div>
 
                     {/* Subsequent page chunks when a section spans across pages */}
-                    {chunks.slice(1).map((chunk, chunkIdx) => {
+                    {!isMeasurePass && chunks.slice(1).map((chunk, chunkIdx) => {
                       const firstItem = chunk[0];
                       const qBreak = firstItem?.qBreak;
                       if (!firstItem || !qBreak) return null;
@@ -1968,43 +2469,42 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                               <div className={questionsWrapperClass} style={questionsWrapperStyle} dir={questionsWrapperDir}>
                                 {chunk.map(it => it.node)}
                               </div>
-                              {isFinalChunk && Boolean(section.alternativeFooterText) && (
-                                <div
-                                  className="mt-1.5 pt-1 border-t border-dashed border-black/40 text-black flex gap-2 items-baseline"
-                                  dir="ltr"
-                                  style={{ fontSize: styles.questionText, fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}
-                                >
-                                  <span className="font-bold shrink-0">(Alternative)</span>
-                                  <span>{renderFormattedText(section.alternativeFooterText!)}</span>
-                                </div>
-                              )}
+                              {isFinalChunk && renderAlternativeFooter(section)}
                             </div>
                           </div>
                         </React.Fragment>
                       );
                     })}
 
-                    {bubbleSheetPosition === 'below_mcq' && section.id === lastMCQSectionId && renderBubbleSheet(`${idPrefix}mcq-bubble-sheet-below`)}
+                    {bubbleSheetPosition === 'below_mcq' && section.id === lastMCQSectionId && (isMeasurePass ? renderBubbleSheetBox(`${idPrefix}mcq-bubble-sheet-below`) : renderBubbleSheet(`${idPrefix}mcq-bubble-sheet-below`))}
                   </div>
                 </React.Fragment>
               );
             })
           )}
-          {hasQuestions && bubbleSheetPosition === 'paper_end' && renderBubbleSheet(`${idPrefix}mcq-bubble-sheet-end`)}
+          {hasQuestions && bubbleSheetPosition === 'paper_end' && (isMeasurePass ? renderBubbleSheetBox(`${idPrefix}mcq-bubble-sheet-end`) : renderBubbleSheet(`${idPrefix}mcq-bubble-sheet-end`))}
         </div>
 
-        {/* MCQ-ONLY BUBBLE SHEET ANSWER KEY */}
-        {renderAnswerKeyBubbleSheet(idPrefix)}
-
-        {renderFooterBox(idPrefix)}
+        {/* MCQ-ONLY BUBBLE SHEET ANSWER KEY (Rendered on dedicated final page, excluded from measure pass) */}
+        {!isMeasurePass && renderAnswerKeyBubbleSheet(idPrefix)}
       </div>
     );
   };
 
-  // Build discrete A4 pages (Page 1, Page 2, ...) for true 2-Pages-Per-Sheet side-by-side layout
-  const buildDiscreteLogicalPages = (): Array<{ pageNum: number; partType: 'objective' | 'subjective'; items: React.ReactNode[] }> => {
+  // Build discrete A4 pages (Page 1, Page 2, ..., plus separate Answer Key page) for print-preview & 2-up modes
+  const buildDiscreteLogicalPages = (): Array<{
+    pageNum: number;
+    partType: 'objective' | 'subjective';
+    isAnswerKeyPage?: boolean;
+    items: React.ReactNode[];
+  }> => {
     const initialPartType: 'objective' | 'subjective' = hasMCQWithQuestions ? 'objective' : 'subjective';
-    const pages: Array<{ pageNum: number; partType: 'objective' | 'subjective'; items: React.ReactNode[] }> = [
+    const pages: Array<{
+      pageNum: number;
+      partType: 'objective' | 'subjective';
+      isAnswerKeyPage?: boolean;
+      items: React.ReactNode[];
+    }> = [
       { pageNum: 1, partType: initialPartType, items: [] }
     ];
 
@@ -2012,7 +2512,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
       breakInfo?: { endedPage: number; nextPage: number; isManual?: boolean },
       nextPartType?: 'objective' | 'subjective'
     ) => {
-      if (breakInfo && pages.length < breakInfo.nextPage) {
+      if (breakInfo && pages.length < breakInfo.nextPage && pages[pages.length - 1].items.length > 0) {
         const fallbackPart = pages[pages.length - 1]?.partType || initialPartType;
         pages.push({ pageNum: pages.length + 1, partType: nextPartType || fallbackPart, items: [] });
       }
@@ -2037,7 +2537,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
         const isEnglishPaper = (subject || '').toLowerCase().includes('english');
         const sectionQuestions = questions.filter(q =>
           q.targetSectionId === section.id ||
-          (!q.targetSectionId && matchesQuestionType(q.type, section.type, isEnglishPaper))
+          (!q.targetSectionId && matchesQuestionType(q.type, section.type, isEnglishPaper, is10thEnglishRoot, is11thEnglishRoot))
         );
         if (sectionQuestions.length === 0) return;
 
@@ -2050,19 +2550,34 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
           : null;
         const showHeading = Boolean(actualHeading) && actualHeading !== prevActualHeading;
 
+        const normalizedSecType = (section.type || '').trim().toLowerCase();
+        const is10thEnglishPaper = is10thEnglishClass(classLevel, subject);
+        const is11thEnglishPaper = is11thEnglishClass(classLevel, subject);
         const isIdioms = section.type === 'Idioms';
         const isSentences = section.type === 'Sentences';
         const isVoice = section.type === 'Voice';
-        const isGridSection = isIdioms || isSentences || isVoice;
+        const is10thNarrationGrid = is10thEnglishPaper && (normalizedSecType === 'narration' || normalizedSecType === 'narrations');
+        const isPairOfWordsGrid = (is10thEnglishPaper || is11thEnglishPaper) && (normalizedSecType === 'pair of words' || normalizedSecType === 'pairs');
+        const isGridSection = isIdioms || isSentences || isVoice || is10thNarrationGrid || isPairOfWordsGrid;
+        const centerGridItems = isIdioms || isSentences || isVoice;
 
         const containsUrdu = sectionQuestions.some(q => isUrduText(q.text || q.textUrdu || ''));
         const gridDir = (medium === 'Urdu' || (medium === 'English' && containsUrdu)) ? 'rtl' : 'ltr';
-        const gridCols = isIdioms ? 'grid-cols-4' : ((isSentences || isVoice) ? 'grid-cols-3' : '');
+        const gridCols = isIdioms
+          ? 'grid-cols-4'
+          : is10thNarrationGrid
+          ? 'grid-cols-2'
+          : (isSentences || isVoice || isPairOfWordsGrid)
+          ? 'grid-cols-3'
+          : '';
         const skipNumbering =
           (section as any).hideMainNumbering ||
           Boolean(section.hideMainHeading || section.firstPartPrefix) ||
           Boolean(section.title && section.title.match(/^[Q|سوال]/));
-        const customTitleSize = section.titleFontSize ? `${section.titleFontSize}px` : styles.sectionTitle;
+        const isObjectiveSection =
+          isMcqSectionType(section.type) ||
+          sectionQuestions.some(q => getNonEmptyOptions(q.options).length > 0 || getNonEmptyOptions(q.optionsUrdu).length > 0);
+        const customTitleSize = isObjectiveSection ? mcqQuestionFontSize : styles.questionText;
 
         const isBreakSection = Boolean(pageBreakAfterMCQ && section.id === firstSubjectiveSectionId);
         const secIdKey = `sec-${idx}`;
@@ -2074,10 +2589,6 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
           qBreak?: { endedPage: number; nextPage: number; isManual?: boolean };
           node: React.ReactNode;
         }[] = [];
-
-        const isObjectiveSection =
-          section.type.toUpperCase() === 'MCQ' ||
-          sectionQuestions.some(q => getNonEmptyOptions(q.options).length > 0 || getNonEmptyOptions(q.optionsUrdu).length > 0);
 
         if (isObjectiveSection) {
           if (section.subParts && section.subParts.length > 0) {
@@ -2105,11 +2616,11 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                   const engLen = cleanText(q.options?.[oIdx] || opt).length;
                   const urdLen = cleanText(q.optionsUrdu?.[oIdx] || opt).length;
                   const activeLen = medium === 'Urdu' ? (urdLen || engLen) : (engLen || urdLen);
-                  return activeLen > 24;
+                  return activeLen > (isCompactMcqMode ? 28 : 24);
                 });
                 const singleMediumLayoutClass = hasLongOption
-                  ? 'flex flex-wrap items-baseline gap-x-12 gap-y-1'
-                  : 'grid grid-cols-4 gap-x-6 gap-y-1 w-full';
+                  ? (isCompactMcqMode ? 'flex flex-wrap items-baseline gap-x-6 gap-y-0' : 'flex flex-wrap items-baseline gap-x-12 gap-y-1')
+                  : (isCompactMcqMode ? 'grid grid-cols-4 gap-x-4 gap-y-0 w-full' : 'grid grid-cols-4 gap-x-6 gap-y-1 w-full');
 
                 questionItems.push({
                   qBlockId,
@@ -2118,16 +2629,21 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                     <div
                       key={qBlockId}
                       style={{
-                        fontSize: styles.questionText,
-                        paddingBottom: isLastInPart ? '0px' : mcqPaddingBottom,
-                        marginBottom: isLastInPart ? '0px' : mcqMarginBottom
+                        fontSize: mcqQuestionFontSize,
+                        paddingBottom: isLastInPart ? '0px' : effectiveMcqPaddingBottom,
+                        marginBottom: isLastInPart ? '0px' : effectiveMcqMarginBottom
                       }}
                       className="break-inside-avoid"
                     >
                       {pqIdx === 0 && Boolean(part.label) && (
                         <div
-                          style={{ fontSize: styles.questionText }}
-                          className={`font-bold italic mb-1 mt-0.5 opacity-90 border-l-4 border-black pl-2 text-black ${
+                          style={{
+                            fontSize: mcqQuestionFontSize,
+                            fontFamily: isPartUrdu ? urduFontStack : englishFontStack,
+                            lineHeight: mcqLineHeightOverride ? (isPartUrdu ? mcqLineHeightOverride.urdu : mcqLineHeightOverride.eng) : (isPartUrdu ? dynamicUrduLineHeight : dynamicLineHeight),
+                            fontWeight: 700
+                          }}
+                          className={`font-bold ${isBoardEnglishPaper ? '' : 'italic opacity-90 '} ${isCompactMcqMode ? 'mb-0 mt-0' : 'mb-1 mt-0.5'} border-l-4 border-black pl-2 text-black ${
                             isPartUrdu ? 'font-urdu text-right border-l-0 border-r-4 pr-2' : ''
                           }`}
                           dir={isPartUrdu ? 'rtl' : 'ltr'}
@@ -2135,19 +2651,19 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                           {renderFormattedText(part.label)}
                         </div>
                       )}
-                      <div className="font-semibold w-full text-black">{renderQuestionText(q, runningMCQCounter)}</div>
+                      <div className="font-semibold w-full text-black">{renderQuestionText(q, runningMCQCounter, undefined, undefined, false, false, mcqLineHeightOverride)}</div>
                       <div
-                        className={`${isDualRow ? `grid ${styles.optionGrid}` : singleMediumLayoutClass} ${
+                        className={`${isDualRow ? `grid ${effectiveMcqOptionGrid}` : singleMediumLayoutClass} ${
                           qOptDir === 'rtl' ? 'pr-4' : 'pl-4'
-                        } mt-0.5`}
+                        } ${isCompactMcqMode ? 'mt-0' : 'mt-0.5'}`}
                         dir={qOptDir}
                       >
                         {activeOptions.map((_, oIdx) => (
-                          <div key={oIdx} style={{ fontSize: styles.optionText }} className="inline-flex items-baseline gap-1.5">
+                          <div key={oIdx} style={{ fontSize: mcqOptionFontSize }} className="inline-flex items-baseline gap-1.5">
                             <span className="font-bold text-black shrink-0 inline-block" dir="ltr" style={{ fontFamily: englishFontStack, unicodeBidi: 'isolate' }}>
                               ({String.fromCharCode(65 + oIdx)})
                             </span>
-                            <div className="inline-block">{renderOptionContent(q, oIdx)}</div>
+                            <div className="inline-block">{renderOptionContent(q, oIdx, mcqLineHeightOverride)}</div>
                           </div>
                         ))}
                       </div>
@@ -2173,11 +2689,11 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                 const engLen = cleanText(q.options?.[oIdx] || opt).length;
                 const urdLen = cleanText(q.optionsUrdu?.[oIdx] || opt).length;
                 const activeLen = medium === 'Urdu' ? (urdLen || engLen) : (engLen || urdLen);
-                return activeLen > 24;
+                return activeLen > (isCompactMcqMode ? 28 : 24);
               });
               const singleMediumLayoutClass = hasLongOption
-                ? 'flex flex-wrap items-baseline gap-x-12 gap-y-1'
-                : 'grid grid-cols-4 gap-x-6 gap-y-1 w-full';
+                ? (isCompactMcqMode ? 'flex flex-wrap items-baseline gap-x-6 gap-y-0' : 'flex flex-wrap items-baseline gap-x-12 gap-y-1')
+                : (isCompactMcqMode ? 'grid grid-cols-4 gap-x-4 gap-y-0 w-full' : 'grid grid-cols-4 gap-x-6 gap-y-1 w-full');
 
               questionItems.push({
                 qBlockId,
@@ -2186,25 +2702,25 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                   <div
                     key={qBlockId}
                     style={{
-                      fontSize: styles.questionText,
-                      paddingBottom: isLastMCQ ? '0px' : mcqPaddingBottom,
-                      marginBottom: isLastMCQ ? '0px' : mcqMarginBottom
+                      fontSize: mcqQuestionFontSize,
+                      paddingBottom: isLastMCQ ? '0px' : effectiveMcqPaddingBottom,
+                      marginBottom: isLastMCQ ? '0px' : effectiveMcqMarginBottom
                     }}
                     className="break-inside-avoid"
                   >
-                    <div className="font-semibold w-full text-black">{renderQuestionText(q, runningMCQCounter)}</div>
+                    <div className="font-semibold w-full text-black">{renderQuestionText(q, runningMCQCounter, undefined, undefined, false, false, mcqLineHeightOverride)}</div>
                     <div
-                      className={`${isDualRow ? `grid ${styles.optionGrid}` : singleMediumLayoutClass} ${
+                      className={`${isDualRow ? `grid ${effectiveMcqOptionGrid}` : singleMediumLayoutClass} ${
                         qOptDir === 'rtl' ? 'pr-4' : 'pl-4'
-                      } mt-0.5`}
+                      } ${isCompactMcqMode ? 'mt-0' : 'mt-0.5'}`}
                       dir={qOptDir}
                     >
                       {activeOptions.map((_, oIdx) => (
-                        <div key={oIdx} style={{ fontSize: styles.optionText }} className="inline-flex items-baseline gap-1.5">
+                        <div key={oIdx} style={{ fontSize: mcqOptionFontSize }} className="inline-flex items-baseline gap-1.5">
                           <span className="font-bold text-black shrink-0 inline-block" dir="ltr" style={{ fontFamily: englishFontStack, unicodeBidi: 'isolate' }}>
                             ({String.fromCharCode(65 + oIdx)})
                           </span>
-                          <div className="inline-block">{renderOptionContent(q, oIdx)}</div>
+                          <div className="inline-block">{renderOptionContent(q, oIdx, mcqLineHeightOverride)}</div>
                         </div>
                       ))}
                     </div>
@@ -2213,6 +2729,113 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
               });
             });
           }
+        } else if (isGroupedSubPartSection(section)) {
+          const groupedParts = getGroupedSubPartQuestions(section, sectionQuestions);
+          const qBlockId = `q-${idx}-0`;
+          questionItems.push({
+            qBlockId,
+            qBreak: undefined,
+            node: (
+              <div
+                key={qBlockId}
+                className="flex flex-col break-inside-avoid space-y-0"
+              >
+                {section.subParts!.map((part, pIdx) => {
+                  const partQs = groupedParts[pIdx] || [];
+                  if (partQs.length === 0) return null;
+                  const isLastSubPart = pIdx === section.subParts!.length - 1;
+                  const partTypeUpper = (part.type || section.type || '').trim().toUpperCase();
+                  const isInlineTopicPart = isEnglishPaper && (
+                    ['ESSAY', 'PARAGRAPH'].includes(partTypeUpper) ||
+                    (is11thEnglishPaper && partTypeUpper === 'STORY')
+                  );
+                  const showHeadingLabel = Boolean(part.label?.trim());
+
+                  return (
+                    <React.Fragment key={part.id || pIdx}>
+                      {part.isAlternative && pIdx > 0 && (
+                        <div className="flex items-center justify-center my-0.5 opacity-90" dir="ltr">
+                          <span className="text-[0.8em] font-bold tracking-widest uppercase px-2 py-0 text-black">
+                            (OR) {medium === 'Both' ? '/ یا' : ''}
+                          </span>
+                        </div>
+                      )}
+                      <div
+                        style={{
+                          fontSize: styles.questionText,
+                          marginBottom: isLastSubPart ? '0px' : subPartMarginBottom
+                        }}
+                        className={`flex gap-1.5 items-start ${part.isAlternative ? 'mt-0.5' : ''}`}
+                      >
+                        <div className="flex-grow min-w-0">
+                          {showHeadingLabel && (
+                            <div
+                              className={`font-bold text-black mb-1 ${isUrduText(part.label) ? 'font-urdu text-right' : ''}`}
+                              dir={isUrduText(part.label) ? 'rtl' : 'ltr'}
+                              style={{
+                                fontSize: styles.questionText,
+                                fontFamily: isUrduText(part.label) ? urduFontStack : englishFontStack,
+                                lineHeight: isUrduText(part.label) ? dynamicUrduLineHeight : dynamicLineHeight,
+                                fontWeight: 700
+                              }}
+                            >
+                              {renderFormattedText(part.label)}
+                            </div>
+                          )}
+                          {isInlineTopicPart ? (
+                            renderInlineTopicsRow(partQs, 'pl-3')
+                          ) : (
+                            <div className="space-y-0.5 pl-3">
+                              {partQs.map((pq, pqIdx) => (
+                                <div key={pq.id || pqIdx}>
+                                  {renderQuestionText(
+                                    pq,
+                                    partQs.length > 1 ? `(${String.fromCharCode(97 + pqIdx)})` : '',
+                                    undefined,
+                                    undefined,
+                                    partQs.length === 1,
+                                    false,
+                                    undefined,
+                                    isBoardEnglishPaper && isBoldPromptHeadingType(part.type || section.type)
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        {!section.hideSubPartMarks && (
+                          <span className="text-[0.8em] font-bold whitespace-nowrap ml-2 text-black shrink-0" style={{ lineHeight: dynamicLineHeight }}>
+                            ({part.marks})
+                          </span>
+                        )}
+                      </div>
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+            )
+          });
+        } else if (
+          isEnglishPaper &&
+          (!section.subParts || section.subParts.length === 0) &&
+          (
+            ['ESSAY', 'PARAGRAPH'].includes((section.type || '').trim().toUpperCase()) ||
+            (is11thEnglishPaper && (section.type || '').trim().toUpperCase() === 'STORY')
+          )
+        ) {
+          const qBlockId = `q-${idx}-0`;
+          questionItems.push({
+            qBlockId,
+            qBreak: undefined,
+            node: (
+              <div
+                key={qBlockId}
+                className="flex flex-col break-inside-avoid w-full"
+              >
+                {renderInlineTopicsRow(sectionQuestions, 'pl-3')}
+              </div>
+            )
+          });
         } else {
           const isSubPartMode = section.subParts && section.subParts.length > 0;
           const partsPerUnit = isSubPartMode ? section.subParts!.length : 1;
@@ -2243,36 +2866,58 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                 <div
                   key={qBlockId}
                   style={{
-                    paddingBottom: isLastUnit ? '0px' : questionPaddingBottom,
-                    marginBottom: isLastUnit ? '0px' : questionMarginBottom
+                    paddingBottom: (isGridSection || isLastUnit) ? '0px' : questionPaddingBottom,
+                    marginBottom: (isGridSection || isLastUnit) ? '0px' : questionMarginBottom
                   }}
-                  className={`flex flex-col break-inside-avoid ${isGridSection ? 'items-center text-center' : ''}`}
+                  className={`flex flex-col break-inside-avoid ${centerGridItems ? 'items-center text-center' : ''}`}
                 >
                   {isSubPartMode ? (
-                    <div className="flex gap-1.5 items-start">
-                      {!skipNumbering && (
-                        <span
-                          className="font-bold shrink-0 text-black"
-                          dir="ltr"
-                          style={{ fontSize: styles.questionText, fontFamily: englishFontStack, lineHeight: dynamicLineHeight, unicodeBidi: 'isolate' }}
-                        >
-                          Q{localQuestionCounter}.
-                        </span>
+                    <div className="space-y-0">
+                      {!skipNumbering && section.type.toUpperCase() !== 'LONG' && (
+                        <div className="font-bold text-black" style={{ fontSize: styles.questionText, lineHeight: dynamicLineHeight }}>
+                          {localQuestionCounter}.
+                        </div>
                       )}
-                      <div className="flex-grow min-w-0">
+
+                      {section.type === 'Passage' && (
+                        <div className="font-bold underline ml-4 mb-1 mt-1 text-black" style={{ fontSize: styles.questionText, fontFamily: englishFontStack, fontWeight: 700 }}>
+                          Questions:
+                        </div>
+                      )}
+
+                      <div className={`${(skipNumbering || baseDir === 'rtl' || gridDir === 'rtl') ? 'pr-0' : 'pl-3'} space-y-0`}>
                         {section.subParts!.map((part, pIdx) => {
                           const q = unitQuestions[pIdx];
                           if (!q) return null;
                           const isLastSubPart = pIdx === section.subParts!.length - 1;
                           const isParaphrase = part.type === 'Paraphrase';
+                          const isLong = section.type.toUpperCase() === 'LONG';
+                          const subLabel = (section as any).hideSubPartNumbering ? '' : part.label;
                           const hasBlockInstruction = Boolean(
                             section.fixedHeading && part.label?.trim() && (part.isAlternative || (pIdx === 0 && section.firstPartPrefix))
                           );
-                          const counter = section.firstPartPrefix
-                            ? (pIdx === 0 && !hasBlockInstruction ? section.firstPartPrefix : '')
-                            : section.fixedHeading
-                            ? (part.label || '')
-                            : (section.subParts!.length > 1 ? String.fromCharCode(97 + pIdx) : '');
+                          let counter: any = subLabel;
+                          if (section.firstPartPrefix) {
+                            counter = pIdx === 0 && !hasBlockInstruction ? section.firstPartPrefix : '';
+                          } else if (isLong) {
+                            const titleStr = section.titleUrdu || section.title || '';
+                            const titleMatch = titleStr.match(/(?:Q\.?\s*|سوال نمبر\s*|سوال\s*)(\d+)/i);
+                            const qNum = titleMatch ? parseInt(titleMatch[1], 10) + localQuestionCounter - 1 : idx + localQuestionCounter;
+                            const prefixEng = `Q${qNum}. `;
+                            const prefixUrdu = `سوال ${qNum}: `;
+
+                            if (pIdx === 0) {
+                              counter = {
+                                eng: <span className="flex gap-1 font-bold"><span>{prefixEng}</span><span>{subLabel}</span></span>,
+                                urdu: <span className="flex gap-1 font-bold"><span>{prefixUrdu}</span><span>{subLabel}</span></span>
+                              };
+                            } else {
+                              counter = {
+                                eng: <span className="flex gap-1 font-bold"><span className="invisible">{prefixEng}</span><span>{subLabel}</span></span>,
+                                urdu: <span className="flex gap-1 font-bold"><span className="invisible">{prefixUrdu}</span><span>{subLabel}</span></span>
+                              };
+                            }
+                          }
                           const shouldHideSubCounter = Boolean(
                             hasBlockInstruction ||
                             part.isAlternative ||
@@ -2281,13 +2926,23 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                           );
                           const qWithMeta = { ...q, type: part.type || q.type, isParaphrase } as any;
                           return (
-                            <React.Fragment key={part.id}>
-                              {part.isAlternative && (
-                                <div className="flex items-center justify-center my-0.5 opacity-90" dir="ltr">
-                                  <span className="text-[0.8em] font-bold tracking-widest uppercase px-2 py-0 text-black">
-                                    (OR) {medium === 'Both' ? '/ یا' : ''}
-                                  </span>
-                                </div>
+                            <React.Fragment key={part.id || pIdx}>
+                              {part.isAlternative && pIdx > 0 && (
+                                is11thEnglishPaper && normalizedSecType === 'letter' ? (
+                                  <div
+                                    className="w-full text-center my-1 font-bold uppercase tracking-wider text-black"
+                                    style={{ fontSize: styles.questionText, lineHeight: '1.2' }}
+                                  >
+                                    OR
+                                  </div>
+                                ) : (
+                                  <div
+                                    className="w-full text-center my-1 font-black italic uppercase tracking-[0.4em] text-black"
+                                    style={{ fontSize: `calc(${styles.questionText} * 0.95)`, lineHeight: '1.15' }}
+                                  >
+                                    (OR)
+                                  </div>
+                                )
                               )}
                               <div
                                 style={{
@@ -2299,9 +2954,14 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                                 <div className="flex-grow min-w-0">
                                   {hasBlockInstruction && (
                                     <div
-                                      className="font-bold text-black mb-1"
-                                      dir="ltr"
-                                      style={{ fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}
+                                      className={`font-bold text-black mb-1 ${isUrduText(part.label) ? 'font-urdu text-right' : ''}`}
+                                      dir={isUrduText(part.label) ? 'rtl' : 'ltr'}
+                                      style={{
+                                        fontSize: styles.questionText,
+                                        fontFamily: isUrduText(part.label) ? urduFontStack : englishFontStack,
+                                        lineHeight: isUrduText(part.label) ? dynamicUrduLineHeight : dynamicLineHeight,
+                                        fontWeight: 700
+                                      }}
                                     >
                                       {pIdx === 0 && section.firstPartPrefix ? `${section.firstPartPrefix} ` : ''}
                                       {renderFormattedText(part.label)}
@@ -2313,7 +2973,9 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                                     undefined,
                                     undefined,
                                     shouldHideSubCounter,
-                                    isGridSection
+                                    centerGridItems,
+                                    undefined,
+                                    isBoardEnglishPaper && !isParaphrase && isBoldPromptHeadingType(part.type || section.type)
                                   )}
                                 </div>
                                 {!section.hideSubPartMarks && (
@@ -2336,7 +2998,11 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                           undefined,
                           undefined,
                           Boolean((section.firstPartPrefix && !isFirstInSec) || counterLabel === ''),
-                          isGridSection
+                          centerGridItems,
+                          undefined,
+                          isBoardEnglishPaper && isBoldPromptHeadingType(section.type)
+                            ? ((section.type || '').trim().toLowerCase().includes('critical') ? 'first-line' : true)
+                            : false
                         )}
                       </div>
                       {!section.hideSubPartMarks && (subject || '').toLowerCase().includes('english') && !isGridSection && (
@@ -2366,9 +3032,9 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
           isObjectiveSection
             ? 'grid grid-cols-1 text-black'
             : isGridSection
-            ? `grid ${gridCols} gap-x-4 gap-y-0.5`
+            ? `grid ${gridCols} ${is10thNarrationGrid ? 'gap-x-5 gap-y-1' : isPairOfWordsGrid ? 'gap-x-4 gap-y-1' : 'gap-x-4 gap-y-0.5'}`
             : 'text-black';
-        const questionsWrapperStyle = isObjectiveSection ? { gap: mcqGapValue } : undefined;
+        const questionsWrapperStyle = isObjectiveSection ? { gap: effectiveMcqGapValue } : undefined;
         const questionsWrapperDir = isObjectiveSection ? baseDir : gridDir;
 
         const secPartType: 'objective' | 'subjective' = isObjectiveSection ? 'objective' : 'subjective';
@@ -2391,8 +3057,9 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                   isUrduText(actualHeading) ? 'font-urdu' : ''
                 }`}
                 style={{
-                  fontSize: styles.sectionTitle,
+                  fontSize: customTitleSize,
                   lineHeight: '1.3',
+                  fontWeight: 700,
                   fontFamily: isUrduText(actualHeading) ? urduFontStack : englishFontStack
                 }}
                 dir={isUrduText(actualHeading) ? 'rtl' : 'ltr'}
@@ -2404,34 +3071,34 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
             <div className={showQuestionBorder ? 'border-[1.5px] border-black px-2 py-1 rounded-sm' : 'px-0.5 py-0.5'}>
               {!section.hideMainHeading && Boolean(section.title?.trim() || section.titleUrdu?.trim()) && (
                 <div
-                  style={{ fontSize: customTitleSize, lineHeight: '1.45' }}
+                  style={{ fontSize: customTitleSize, lineHeight: '1.4', fontWeight: 700, fontFamily: englishFontStack }}
                   className={`font-bold mb-1 ${showQuestionBorder ? 'border-b-[1.5px] border-black pb-1' : 'pb-0.5'} pt-0.5 text-black`}
                 >
                   {medium === 'Both' && section.titleUrdu ? (
                     <div className="flex flex-col w-full">
                       <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-                        <div className="text-left" dir="ltr" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }}>
-                          <h3 className={`${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`}>{renderFormattedText(section.title?.trim())}</h3>
+                        <div className="text-left font-bold" dir="ltr" style={{ fontSize: customTitleSize, fontFamily: englishFontStack, lineHeight: '1.35', fontWeight: 700 }}>
+                          <h3 className={`font-bold ${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`} style={{ fontSize: customTitleSize, fontFamily: englishFontStack, fontWeight: 700 }}>{renderFormattedText(section.title?.trim())}</h3>
                         </div>
-                        <div className="text-center font-bold whitespace-nowrap px-2" dir="ltr" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }}>
+                        <div className="text-center font-bold whitespace-nowrap px-2" dir="ltr" style={{ fontSize: customTitleSize, fontFamily: englishFontStack, lineHeight: '1.35', fontWeight: 700 }}>
                           {getMarksCalc(section, false)}
                         </div>
-                        <div className="text-right font-urdu whitespace-pre-wrap" style={{ fontFamily: urduFontStack, lineHeight: '1.5' }} dir="rtl">
+                        <div className="text-right font-bold font-urdu whitespace-pre-wrap" style={{ fontSize: customTitleSize, fontFamily: urduFontStack, lineHeight: '1.5', fontWeight: 700 }} dir="rtl">
                           {renderFormattedText(section.titleUrdu?.trim())}
                         </div>
                       </div>
                     </div>
                   ) : medium === 'Urdu' ? (
-                    <div className="flex justify-between items-center font-urdu" style={{ fontFamily: urduFontStack, lineHeight: '1.5' }} dir="rtl">
-                      <h3 className={`${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`}>{renderFormattedText((section.titleUrdu || section.title)?.trim())}</h3>
-                      <div className="font-bold whitespace-nowrap" dir="ltr" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }}>
+                    <div className="flex justify-between items-center font-bold font-urdu" style={{ fontSize: customTitleSize, fontFamily: urduFontStack, lineHeight: '1.5', fontWeight: 700 }} dir="rtl">
+                      <h3 className={`font-bold ${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`} style={{ fontSize: customTitleSize, fontFamily: urduFontStack, fontWeight: 700 }}>{renderFormattedText((section.titleUrdu || section.title)?.trim())}</h3>
+                      <div className="font-bold whitespace-nowrap" dir="ltr" style={{ fontSize: customTitleSize, fontFamily: englishFontStack, lineHeight: '1.35', fontWeight: 700 }}>
                         {getMarksCalc(section, true)}
                       </div>
                     </div>
                   ) : (
-                    <div className="flex justify-between items-center" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }} dir="ltr">
-                      <h3 className={`${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`}>{renderFormattedText(section.title?.trim())}</h3>
-                      <div className="font-bold whitespace-nowrap">
+                    <div className="flex justify-between items-center font-bold" style={{ fontSize: customTitleSize, fontFamily: englishFontStack, lineHeight: '1.35', fontWeight: 700 }} dir="ltr">
+                      <h3 className={`font-bold ${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`} style={{ fontSize: customTitleSize, fontFamily: englishFontStack, fontWeight: 700 }}>{renderFormattedText(section.title?.trim())}</h3>
+                      <div className="font-bold whitespace-nowrap" style={{ fontSize: customTitleSize, fontFamily: englishFontStack, fontWeight: 700 }}>
                         {getMarksCalc(section, false)}
                       </div>
                     </div>
@@ -2441,16 +3108,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
               <div className={questionsWrapperClass} style={questionsWrapperStyle} dir={questionsWrapperDir}>
                 {(chunks[0] || []).map(it => it.node)}
               </div>
-              {chunks.length <= 1 && Boolean(section.alternativeFooterText) && (
-                <div
-                  className="mt-1.5 pt-1 border-t border-dashed border-black/40 text-black flex gap-2 items-baseline"
-                  dir="ltr"
-                  style={{ fontSize: styles.questionText, fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}
-                >
-                  <span className="font-bold shrink-0">(Alternative)</span>
-                  <span>{renderFormattedText(section.alternativeFooterText!)}</span>
-                </div>
-              )}
+              {chunks.length <= 1 && renderAlternativeFooter(section)}
             </div>
           </div>
         );
@@ -2469,16 +3127,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
               <div className={questionsWrapperClass} style={questionsWrapperStyle} dir={questionsWrapperDir}>
                 {chunk.map(it => it.node)}
               </div>
-              {isFinalChunk && Boolean(section.alternativeFooterText) && (
-                <div
-                  className="mt-1.5 pt-1 border-t border-dashed border-black/40 text-black flex gap-2 items-baseline"
-                  dir="ltr"
-                  style={{ fontSize: styles.questionText, fontFamily: englishFontStack, lineHeight: dynamicLineHeight }}
-                >
-                  <span className="font-bold shrink-0">(Alternative)</span>
-                  <span>{renderFormattedText(section.alternativeFooterText!)}</span>
-                </div>
-              )}
+              {isFinalChunk && renderAlternativeFooter(section)}
             </div>
           );
         });
@@ -2497,15 +3146,15 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
       }
     }
 
+    // Always place MCQ Answer Key on its own separate final page when visible
     const answerKeyBox = renderAnswerKeyBox('');
     if (answerKeyBox) {
-      ensurePageForBreak(pageBreakMap['mcq-answer-key-block'], 'objective');
-      pushToCurrent(<div key="two-up-answer-key">{answerKeyBox}</div>);
-    }
-
-    if (!isPaidUser) {
-      ensurePageForBreak(pageBreakMap['paper-footer-block']);
-      pushToCurrent(<div key="two-up-footer">{renderFooterBox('')}</div>);
+      pages.push({
+        pageNum: pages.length + 1,
+        partType: 'objective',
+        isAnswerKeyPage: true,
+        items: [<div key="dedicated-answer-key">{answerKeyBox}</div>]
+      });
     }
 
     return pages;
@@ -2537,22 +3186,21 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
     );
   };
 
-  const logicalPagesForTwoUp = isTwoPerSheet ? buildDiscreteLogicalPages() : [];
+  const logicalPages = buildDiscreteLogicalPages();
+  const paperPageCount = Math.max(1, logicalPages.filter(p => !p.isAnswerKeyPage).length);
+
+  // In 2 Pages / Sheet mode, duplicate the exact same page side-by-side (left & right) on each landscape sheet
   const twoUpSheets: Array<[
-    { pageNum: number; partType: 'objective' | 'subjective'; items: React.ReactNode[] },
-    { pageNum: number; partType: 'objective' | 'subjective'; items: React.ReactNode[] } | null
-  ]> = [];
-  if (isTwoPerSheet) {
-    for (let i = 0; i < logicalPagesForTwoUp.length; i += 2) {
-      twoUpSheets.push([logicalPagesForTwoUp[i], logicalPagesForTwoUp[i + 1] || null]);
-    }
-  }
+    (typeof logicalPages)[number],
+    (typeof logicalPages)[number]
+  ]> = isTwoPerSheet ? logicalPages.map(page => [page, page]) : [];
 
   return (
     <div className="print-container">
       <style>{`
         .pdf-exporting .print\\:hidden,
         .pdf-exporting .page-boundary-marker,
+        .pdf-exporting .paper-measure-source,
         .pdf-exporting .two-up-measure-source {
           display: none !important;
         }
@@ -2566,6 +3214,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
             max-width: 297mm !important;
             width: 289mm !important;
           }
+          .paper-measure-source,
           .two-up-measure-source {
             display: none !important;
           }
@@ -2597,73 +3246,103 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
           .two-up-page-scaler {
             width: 794px !important;
             height: 1105px !important;
+            min-height: 1105px !important;
+            display: flex !important;
+            flex-direction: column !important;
             transform: scale(0.687) !important;
             transform-origin: top left !important;
             position: relative !important;
           }
         }
-        ` : ''}
+        ` : `
+        @media print {
+          @page {
+            size: A4 portrait;
+            margin: 5mm;
+          }
+          .paper-measure-source,
+          .two-up-measure-source {
+            display: none !important;
+          }
+          .a4-paper-sheet {
+            width: 100% !important;
+            min-height: 285mm !important;
+            height: 285mm !important;
+            padding: 3mm 4mm 2mm 4mm !important;
+            margin: 0 !important;
+            border: none !important;
+            box-shadow: none !important;
+            background: #ffffff !important;
+            display: flex !important;
+            flex-direction: column !important;
+            page-break-after: always !important;
+            break-after: page !important;
+            box-sizing: border-box !important;
+          }
+          .a4-paper-sheet:last-of-type {
+            page-break-after: auto !important;
+            break-after: auto !important;
+          }
+        }
+        `}
       `}</style>
 
-      {/* Hidden scale-invariant A4 measurement pass for 2-Pages-Per-Sheet pagination */}
-      {isTwoPerSheet && (
+      {/* Hidden scale-invariant A4 measurement pass for exact print-preview pagination */}
+      <div
+        className="paper-measure-source two-up-measure-source print:hidden"
+        aria-hidden="true"
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          width: '794px',
+          height: 0,
+          overflow: 'hidden',
+          visibility: 'hidden',
+          pointerEvents: 'none',
+          zIndex: -1
+        }}
+      >
         <div
-          className="two-up-measure-source print:hidden"
-          aria-hidden="true"
+          ref={measureRef}
+          className="tex2jax_ignore relative overflow-visible"
           style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
             width: '794px',
-            height: 0,
-            overflow: 'hidden',
-            visibility: 'hidden',
-            pointerEvents: 'none',
-            zIndex: -1
+            padding: '14px 16px 12px 16px',
+            backgroundColor: '#ffffff',
+            color: '#000000',
+            fontFamily: fontFamily,
+            lineHeight: dynamicLineHeight,
+            boxSizing: 'border-box'
           }}
+          dir="ltr"
         >
-          <div
-            ref={measureRef}
-            className="p-3 tex2jax_ignore relative overflow-visible"
-            style={{
-              width: '794px',
-              backgroundColor: '#ffffff',
-              color: '#000000',
-              fontFamily: fontFamily,
-              lineHeight: dynamicLineHeight,
-              boxSizing: 'border-box',
-              paddingBottom: '3mm'
-            }}
-            dir="ltr"
-          >
-            {renderPaperCopy(0)}
-          </div>
+          {renderPaperCopy(0, true)}
         </div>
-      )}
+      </div>
 
       <div
         id="printable-section"
         ref={containerRef}
         data-pages-per-sheet={isTwoPerSheet ? '2' : '1'}
-        className={`${isTwoPerSheet ? 'p-0' : 'p-3'} tex2jax_ignore relative overflow-visible`}
+        className="p-0 tex2jax_ignore relative overflow-visible"
         style={{
-          backgroundColor: isTwoPerSheet ? 'transparent' : '#ffffff',
+          backgroundColor: 'transparent',
           color: '#000000',
           fontFamily: fontFamily,
           lineHeight: dynamicLineHeight,
           boxSizing: 'border-box',
-          paddingBottom: isTwoPerSheet ? '0px' : '3mm',
           width: '100%',
           margin: '0 auto'
         }}
         dir="ltr"
       >
         {isTwoPerSheet ? (
-          <div className="space-y-4 print:space-y-0">
+          <div className="space-y-6 print:space-y-0">
             {twoUpSheets.map(([leftPage, rightPage], sheetIdx) => (
               <React.Fragment key={`sheet-${sheetIdx}`}>
                 <div
-                  className="two-up-sheet bg-white grid grid-cols-2 relative overflow-hidden border border-gray-300 shadow-lg print:border-none print:shadow-none"
+                  className="two-up-sheet bg-white grid grid-cols-2 relative overflow-hidden border border-gray-300 shadow-[0_8px_28px_rgba(15,23,42,0.14)] print:border-none print:shadow-none"
                   style={{ width: '1123px', height: '794px', boxSizing: 'border-box' }}
                 >
                   {/* LEFT PAGE SLOT */}
@@ -2674,10 +3353,12 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                     <div
                       data-logical-page-canvas="true"
                       data-logical-page-num={leftPage.pageNum}
-                      className="two-up-page-scaler bg-white p-3 relative"
+                      className="two-up-page-scaler bg-white relative flex flex-col"
                       style={{
                         width: '794px',
                         minHeight: '1123px',
+                        height: '1123px',
+                        padding: '14px 16px 12px 16px',
                         boxSizing: 'border-box',
                         transform: 'scale(0.7065)',
                         transformOrigin: 'top left',
@@ -2688,82 +3369,89 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                       dir="ltr"
                     >
                       {renderStaticPageWatermark()}
-                      <div className="relative z-10">
-                        {(leftPage.pageNum === 1 || pageBreakAfterMCQ) && renderPaperHeader(leftPage.partType)}
-                        <div className="mt-0.5" dir={baseDir}>
+                      <div className="relative z-10 flex-1 flex flex-col min-h-0">
+                        {leftPage.isAnswerKeyPage
+                          ? renderAnswerKeyPageHeader()
+                          : (leftPage.pageNum === 1 || pageBreakAfterMCQ) && renderPaperHeader(leftPage.partType)}
+                        <div className="mt-0.5 flex-1" dir={leftPage.isAnswerKeyPage ? 'ltr' : baseDir}>
                           {leftPage.items}
                         </div>
+                        {renderPageFooter(leftPage, paperPageCount)}
                       </div>
                     </div>
                   </div>
 
-                  {/* RIGHT PAGE SLOT */}
+                  {/* RIGHT PAGE SLOT (Exact duplicate of Left Page) */}
                   <div
                     className="two-up-slot relative overflow-hidden"
                     style={{ width: '561.5px', height: '794px', boxSizing: 'border-box' }}
                   >
-                    {rightPage ? (
-                      <div
-                        data-logical-page-canvas="true"
-                        data-logical-page-num={rightPage.pageNum}
-                        className="two-up-page-scaler bg-white p-3 relative"
-                        style={{
-                          width: '794px',
-                          minHeight: '1123px',
-                          boxSizing: 'border-box',
-                          transform: 'scale(0.7065)',
-                          transformOrigin: 'top left',
-                          fontFamily: fontFamily,
-                          lineHeight: dynamicLineHeight,
-                          color: '#000000'
-                        }}
-                        dir="ltr"
-                      >
-                        {renderStaticPageWatermark()}
-                        <div className="relative z-10">
-                          {pageBreakAfterMCQ && renderPaperHeader(rightPage.partType)}
-                          <div className="mt-0.5" dir={baseDir}>
-                            {rightPage.items}
-                          </div>
+                    <div
+                      data-logical-page-duplicate="true"
+                      data-logical-page-num={rightPage.pageNum}
+                      className="two-up-page-scaler bg-white relative flex flex-col"
+                      style={{
+                        width: '794px',
+                        minHeight: '1123px',
+                        height: '1123px',
+                        padding: '14px 16px 12px 16px',
+                        boxSizing: 'border-box',
+                        transform: 'scale(0.7065)',
+                        transformOrigin: 'top left',
+                        fontFamily: fontFamily,
+                        lineHeight: dynamicLineHeight,
+                        color: '#000000'
+                      }}
+                      dir="ltr"
+                    >
+                      {renderStaticPageWatermark()}
+                      <div className="relative z-10 flex-1 flex flex-col min-h-0">
+                        {rightPage.isAnswerKeyPage
+                          ? renderAnswerKeyPageHeader()
+                          : (rightPage.pageNum === 1 || pageBreakAfterMCQ) && renderPaperHeader(rightPage.partType)}
+                        <div className="mt-0.5 flex-1" dir={rightPage.isAnswerKeyPage ? 'ltr' : baseDir}>
+                          {rightPage.items}
                         </div>
+                        {renderPageFooter(rightPage, paperPageCount)}
                       </div>
-                    ) : (
-                      <div className="w-full h-full flex flex-col items-center justify-center text-gray-300 select-none print:hidden">
-                        <span className="text-xs font-black uppercase tracking-widest border border-dashed border-gray-300 rounded-lg px-4 py-2 text-gray-400">
-                          Page {leftPage.pageNum + 1} (Blank)
-                        </span>
-                      </div>
-                    )}
+                    </div>
                   </div>
-                </div>
-
-                {/* Screen-only Sheet Summary Banner */}
-                <div className="page-boundary-marker select-none print:hidden w-full flex items-center gap-2 py-1" dir="ltr">
-                  <div className="flex-grow border-t-2 border-dashed border-amber-500/70" />
-                  <span className="px-3 py-0.5 bg-amber-50 border border-amber-400 text-amber-800 rounded text-[10px] font-black uppercase tracking-wider whitespace-nowrap">
-                    Sheet {sheetIdx + 1} of {twoUpSheets.length} •{' '}
-                    {rightPage
-                      ? `Page ${leftPage.pageNum} & Page ${rightPage.pageNum} (Side by Side)`
-                      : `Page ${leftPage.pageNum} (Left Half)`}
-                  </span>
-                  <div className="flex-grow border-t-2 border-dashed border-amber-500/70" />
                 </div>
               </React.Fragment>
             ))}
           </div>
         ) : (
-          <>
-            {renderPaperCopy(0)}
-
-            {/* END OF LAST PAGE INDICATOR (Screen Only) */}
-            <div className="page-boundary-marker mt-2 select-none print:hidden w-full flex items-center gap-2" dir="ltr">
-              <div className="flex-grow border-t-2 border-dashed border-red-500/70" />
-              <span className="px-3 py-0.5 bg-red-50 border border-red-400 text-red-700 rounded text-[10px] font-black uppercase tracking-wider whitespace-nowrap">
-                {formatPageEndLabel(pageSummary.totalPages)}
-              </span>
-              <div className="flex-grow border-t-2 border-dashed border-red-500/70" />
-            </div>
-          </>
+          <div className="space-y-6 print:space-y-0">
+            {logicalPages.map((page) => (
+              <div
+                key={`a4-page-${page.pageNum}-${page.isAnswerKeyPage ? 'key' : 'paper'}`}
+                data-logical-page-canvas="true"
+                data-logical-page-num={page.pageNum}
+                className="a4-paper-sheet bg-white relative flex flex-col border border-gray-300 shadow-[0_8px_28px_rgba(15,23,42,0.14)] print:border-none print:shadow-none print:m-0"
+                style={{
+                  width: '794px',
+                  minHeight: '1123px',
+                  padding: '14px 16px 12px 16px',
+                  boxSizing: 'border-box',
+                  fontFamily: fontFamily,
+                  lineHeight: dynamicLineHeight,
+                  color: '#000000'
+                }}
+                dir="ltr"
+              >
+                {renderStaticPageWatermark()}
+                <div className="relative z-10 flex-1 flex flex-col min-h-0">
+                  {page.isAnswerKeyPage
+                    ? renderAnswerKeyPageHeader()
+                    : (page.pageNum === 1 || pageBreakAfterMCQ) && renderPaperHeader(page.partType)}
+                  <div className="mt-0.5 flex-1" dir={page.isAnswerKeyPage ? 'ltr' : baseDir}>
+                    {page.items}
+                  </div>
+                  {renderPageFooter(page, paperPageCount)}
+                </div>
+              </div>
+            ))}
+          </div>
         )}
       </div>
     </div>

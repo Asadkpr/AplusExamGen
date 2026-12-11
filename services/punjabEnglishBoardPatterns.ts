@@ -53,6 +53,74 @@ export const is10thEnglishClass = (classLevel: string, subject: string): boolean
 };
 
 /**
+ * Returns true specifically for 11th Class English.
+ */
+export const is11thEnglishClass = (classLevel: string, subject: string): boolean => {
+  const s = (subject || '').trim().toLowerCase();
+  if (!s.includes('english')) return false;
+  return getEnglishBoardGrade(classLevel) === '11th';
+};
+
+/**
+ * Returns true specifically for 12th Class English.
+ */
+export const is12thEnglishClass = (classLevel: string, subject: string): boolean => {
+  const s = (subject || '').trim().toLowerCase();
+  if (!s.includes('english')) return false;
+  return getEnglishBoardGrade(classLevel) === '12th';
+};
+
+export type ElementaryEnglishGrade = '4th' | '5th' | '6th' | '7th' | '8th';
+
+/**
+ * Extracts normalized elementary/middle grade (4th, 5th, 6th, 7th, 8th)
+ * from any class label variant (e.g. "4th Class", "Class 4", "8th", "Grade 7").
+ * Returns null for 9th-12th so there is zero overlap with high/inter board grades.
+ */
+export const getElementaryEnglishGrade = (classLevel: string): ElementaryEnglishGrade | null => {
+  const c = (classLevel || '').trim().toLowerCase();
+  if (!c) return null;
+  if (getEnglishBoardGrade(c) !== null) return null;
+  if (/\b(8th|8|eight|eighth)\b/i.test(c)) return '8th';
+  if (/\b(7th|7|seven|seventh)\b/i.test(c)) return '7th';
+  if (/\b(6th|6|six|sixth)\b/i.test(c)) return '6th';
+  if (/\b(5th|5|five|fifth)\b/i.test(c)) return '5th';
+  if (/\b(4th|4|four|fourth)\b/i.test(c)) return '4th';
+  return null;
+};
+
+/**
+ * Returns true when the selected class & subject is English for 4th, 5th, 6th, 7th, or 8th class.
+ */
+export const is4thTo8thEnglishClass = (classLevel: string, subject: string): boolean => {
+  const s = (subject || '').trim().toLowerCase();
+  if (!s.includes('english')) return false;
+  return getElementaryEnglishGrade(classLevel) !== null;
+};
+
+/**
+ * Returns true when a section type represents a main MCQ/Objective section ('MCQ' or 'MCQs').
+ */
+export const isMcqSectionType = (type?: string): boolean => {
+  const upper = (type || '').trim().toUpperCase();
+  return upper === 'MCQ' || upper === 'MCQS';
+};
+
+/**
+ * Returns true for non-MCQ sections with sub-parts where each sub-part holds
+ * its own independent group of questions (e.g. 10th English Q.5 with 3 Essay
+ * topics OR 3 Paragraph topics), rather than interleaved 1-per-subpart units.
+ */
+export const isGroupedSubPartSection = (sec?: PaperPatternSection | null): boolean => {
+  if (!sec || !sec.subParts || sec.subParts.length === 0) return false;
+  if (isMcqSectionType(sec.type)) return false;
+  return (
+    sec.subParts.some(p => (p.questionCount || 1) > 1) ||
+    ['ESSAY', 'PARAGRAPH'].includes((sec.type || '').trim().toUpperCase())
+  );
+};
+
+/**
  * Exact canonical question types allowed for 10th Class English in both
  * Admin Paper Pattern Builder and User Customise Paper Pattern Builder.
  */
@@ -72,6 +140,123 @@ export const ENGLISH_10TH_ALLOWED_TYPES: string[] = [
   'Pair of Words',
   'UrduTranslation'
 ];
+
+/**
+ * Exact canonical main section question types allowed for 11th Class English in both
+ * Admin Paper Pattern Builder and User Customise Paper Pattern Builder.
+ */
+export const ENGLISH_11TH_ALLOWED_TYPES: string[] = [
+  'MCQs',
+  'SHORT',
+  'SHORT-Poetry',
+  'SHORT-Drama',
+  'Letter',
+  'Application',
+  'Story',
+  'Paraphrase',
+  'Punctuation',
+  'Pair of Words',
+  'Translation'
+];
+
+/**
+ * Exact canonical MCQ sub-part types for 11th Class English Q.1 (Main Type "MCQs").
+ */
+export const ENGLISH_11TH_MCQ_SUBTYPES: string[] = [
+  'Meaning',
+  'MCQ',
+  'Verb'
+];
+
+/**
+ * Complete list of all 11th Class English question types (for Upload / Manage Content / DB registration).
+ */
+export const ENGLISH_11TH_ALL_CONTENT_TYPES: string[] = [
+  'MCQs',
+  'Meaning',
+  'MCQ',
+  'Verb',
+  'SHORT',
+  'SHORT-Poetry',
+  'SHORT-Drama',
+  'Letter',
+  'Application',
+  'Story',
+  'Paraphrase',
+  'Punctuation',
+  'Pair of Words',
+  'Translation'
+];
+
+/**
+ * Exact canonical main section question types allowed for 12th Class English in both
+ * Admin Paper Pattern Builder and User Customise Paper Pattern Builder.
+ */
+export const ENGLISH_12TH_ALLOWED_TYPES: string[] = [
+  'MCQs',
+  'SHORT-prose',
+  'SHORT-Drama',
+  'SHORT-Novel',
+  'Critical Appreciation',
+  'Essay',
+  'Idioms',
+  'Translate',
+  'Alternate'
+];
+
+/**
+ * Exact canonical MCQ sub-part types for 12th Class English Q.1 (Main Type "MCQs").
+ */
+export const ENGLISH_12TH_MCQ_SUBTYPES: string[] = [
+  'Meaning',
+  'Antonym',
+  'Preposition',
+  'Grammar'
+];
+
+/**
+ * Complete list of all 12th Class English question types (for Upload / Manage Content / DB registration).
+ */
+export const ENGLISH_12TH_ALL_CONTENT_TYPES: string[] = [
+  'MCQs',
+  'Meaning',
+  'Antonym',
+  'Preposition',
+  'Grammar',
+  'SHORT-prose',
+  'SHORT-Drama',
+  'SHORT-Novel',
+  'Critical Appreciation',
+  'Essay',
+  'Idioms',
+  'Translate',
+  'Alternate'
+];
+
+/**
+ * Exact canonical question types allowed for 4th, 5th, 6th, 7th, and 8th Class English
+ * in Upload, Manage Content, Admin Paper Pattern Builder, and User Customize Paper Pattern.
+ */
+export const ENGLISH_4TH_TO_8TH_ALLOWED_TYPES: string[] = [
+  'MCQ',
+  'Short',
+  'Translation',
+  'Summary',
+  'Paraphrase',
+  'Application',
+  'Letter',
+  'Story',
+  'Essay',
+  'Paragraph',
+  'Dialogue'
+];
+
+export const FIXED_4TH_TO_8TH_ENGLISH_HEADINGS = {
+  Q1_BODY: 'Choose the correct option and fill up the bubbles.',
+  Q4_PARAPHRASE: 'Paraphrase the following lines into simple English with reference to the context.',
+  Q8_ESSAY: 'Write an essay of 150–200 words on any ONE of the following topics.',
+  Q8_PARAGRAPH: 'Write a paragraph of 100–150 words on any ONE of the following topics.'
+} as const;
 
 export const FIXED_9TH_ENGLISH_HEADINGS = {
   Q1_BODY: 'Choose the correct option and fill up the bubbles.',
@@ -150,6 +335,7 @@ export const applyFixed10thEnglishHeadings = (sections: PaperPatternSection[]): 
         titleUrdu: '',
         fixedHeading: true,
         hideMainHeading: false,
+        firstPartPrefix: undefined,
         subParts: sec.subParts ? nextSubParts : sec.subParts
       };
     }
@@ -160,21 +346,38 @@ export const applyFixed10thEnglishHeadings = (sections: PaperPatternSection[]): 
         title: `Q.${qNum} ${FIXED_10TH_ENGLISH_HEADINGS.Q2_BODY}`,
         titleUrdu: '',
         fixedHeading: true,
-        hideMainHeading: false
+        hideMainHeading: false,
+        firstPartPrefix: undefined
       };
     }
 
-    if (rawType === 'translate' || rawType === 'translation') {
+    const idLower = (sec.id || '').toLowerCase();
+    if (rawType === 'translation' && !idLower.includes('q8')) {
       return {
         ...sec,
         title: `Q.${qNum} ${FIXED_10TH_ENGLISH_HEADINGS.Q3_BODY}`,
         titleUrdu: '',
         fixedHeading: true,
-        hideMainHeading: false
+        hideMainHeading: false,
+        firstPartPrefix: undefined,
+        alternativeFooterText: undefined
       };
     }
 
-    if (rawType === 'summary') {
+    // Q.4 Summary OR Paraphrase — NO main heading bar; "Q.4" inline before Summary,
+    // and after (OR), "Paraphrase the following lines into simple English with reference to the context." before the Paraphrase lines
+    if (rawType === 'summary' || rawType === 'paraphrase') {
+      if (rawType === 'paraphrase' && (!sec.subParts || sec.subParts.length === 0)) {
+        return {
+          ...sec,
+          title: `Q.${qNum} ${FIXED_10TH_ENGLISH_HEADINGS.Q4_PARAPHRASE}`,
+          titleUrdu: '',
+          fixedHeading: true,
+          hideMainHeading: false,
+          firstPartPrefix: undefined,
+          alternativeFooterText: undefined
+        };
+      }
       const nextSubParts = (sec.subParts || []).map((p) => {
         const pType = (p.type || '').trim().toLowerCase();
         if (pType.includes('paraphrase')) {
@@ -185,39 +388,59 @@ export const applyFixed10thEnglishHeadings = (sections: PaperPatternSection[]): 
         }
         return {
           ...p,
-          label: FIXED_10TH_ENGLISH_HEADINGS.Q4_SUMMARY
+          label: ''
         };
       });
       return {
         ...sec,
-        title: `Q.${qNum} ${FIXED_10TH_ENGLISH_HEADINGS.Q4_SUMMARY}`,
+        title: '',
         titleUrdu: '',
         fixedHeading: true,
-        hideMainHeading: false,
+        hideMainHeading: true,
+        firstPartPrefix: `Q.${qNum}`,
+        alternativeFooterText: undefined,
         subParts: sec.subParts ? nextSubParts : sec.subParts
       };
     }
 
     if (rawType === 'essay' || rawType === 'paragraph') {
-      const nextSubParts = (sec.subParts || []).map((p) => {
+      const hasSubParts = Boolean(sec.subParts && sec.subParts.length > 0);
+      if (rawType === 'paragraph' && !hasSubParts) {
+        return {
+          ...sec,
+          title: `Q.${qNum} ${FIXED_10TH_ENGLISH_HEADINGS.Q5_PARAGRAPH}`,
+          titleUrdu: '',
+          fixedHeading: true,
+          hideMainHeading: false,
+          firstPartPrefix: undefined
+        };
+      }
+      const nextSubParts = (sec.subParts || []).map((p, pIdx) => {
         const pType = (p.type || '').trim().toLowerCase();
         if (pType.includes('paragraph')) {
           return {
             ...p,
-            label: FIXED_10TH_ENGLISH_HEADINGS.Q5_PARAGRAPH
+            label: pIdx === 0 && !p.isAlternative ? '' : FIXED_10TH_ENGLISH_HEADINGS.Q5_PARAGRAPH
           };
         }
         return {
           ...p,
-          label: FIXED_10TH_ENGLISH_HEADINGS.Q5_ESSAY
+          label: ''
         };
       });
+      const firstSubType = (sec.subParts?.[0]?.type || '').trim().toLowerCase();
+      const mainBody =
+        firstSubType.includes('paragraph')
+          ? FIXED_10TH_ENGLISH_HEADINGS.Q5_PARAGRAPH
+          : FIXED_10TH_ENGLISH_HEADINGS.Q5_ESSAY;
       return {
         ...sec,
-        title: `Q.${qNum} ${FIXED_10TH_ENGLISH_HEADINGS.Q5_ESSAY} (OR) ${FIXED_10TH_ENGLISH_HEADINGS.Q5_PARAGRAPH}`,
+        title: `Q.${qNum} ${mainBody}`,
         titleUrdu: '',
         fixedHeading: true,
         hideMainHeading: false,
+        hideSubPartMarks: hasSubParts ? true : sec.hideSubPartMarks,
+        firstPartPrefix: undefined,
         subParts: sec.subParts ? nextSubParts : sec.subParts
       };
     }
@@ -228,7 +451,8 @@ export const applyFixed10thEnglishHeadings = (sections: PaperPatternSection[]): 
         title: `Q.${qNum} ${FIXED_10TH_ENGLISH_HEADINGS.Q6_BODY}`,
         titleUrdu: '',
         fixedHeading: true,
-        hideMainHeading: false
+        hideMainHeading: false,
+        firstPartPrefix: undefined
       };
     }
 
@@ -238,18 +462,19 @@ export const applyFixed10thEnglishHeadings = (sections: PaperPatternSection[]): 
         title: `Q.${qNum} ${FIXED_10TH_ENGLISH_HEADINGS.Q7_BODY}`,
         titleUrdu: '',
         fixedHeading: true,
-        hideMainHeading: false
+        hideMainHeading: false,
+        firstPartPrefix: undefined
       };
     }
 
-    if (rawType === 'translate' || rawType === 'translation' || rawType === 'urdutranslation' || rawType === 'translate passage to english' || rawType === 'sentences') {
+    if (idLower.includes('q8') || rawType === 'translate' || rawType === 'urdutranslation' || rawType === 'translate passage to english' || rawType === 'sentences') {
       return {
         ...sec,
-        type: 'Translate',
         title: `Q.${qNum} ${FIXED_10TH_ENGLISH_HEADINGS.Q8_BODY}`,
         titleUrdu: '',
         fixedHeading: true,
         hideMainHeading: false,
+        firstPartPrefix: undefined,
         alternativeFooterText: `Q.${qNum} ${FIXED_10TH_ENGLISH_HEADINGS.Q8_ALTERNATIVE}`
       };
     }
@@ -258,7 +483,8 @@ export const applyFixed10thEnglishHeadings = (sections: PaperPatternSection[]): 
     return {
       ...sec,
       title: cleanedTitle ? `Q.${qNum} ${cleanedTitle}` : `Q.${qNum} ${sec.type}`,
-      fixedHeading: true
+      fixedHeading: true,
+      firstPartPrefix: undefined
     };
   });
 };
@@ -872,7 +1098,7 @@ const build10thEnglishPunjabSections = (): PaperPatternSection[] => [
     hideSectionMarks: false,
     hideSubPartMarks: false,
     fixedHeading: true,
-    questionCount: 1,
+    questionCount: 2,
     attemptCount: 1,
     marksPerQuestion: 8,
     specificChapters: []
@@ -881,13 +1107,14 @@ const build10thEnglishPunjabSections = (): PaperPatternSection[] => [
     id: 'pb-eng-10-q4-summary',
     type: 'Summary',
     heading: 'None',
-    title: `Q.4 ${FIXED_10TH_ENGLISH_HEADINGS.Q4_SUMMARY}`,
+    title: '',
     titleUrdu: '',
     titleFontSize: 10,
     hideSectionMarks: false,
     hideSubPartMarks: false,
     fixedHeading: true,
-    hideMainHeading: false,
+    hideMainHeading: true,
+    firstPartPrefix: 'Q.4',
     questionCount: 1,
     attemptCount: 1,
     marksPerQuestion: 5,
@@ -895,7 +1122,7 @@ const build10thEnglishPunjabSections = (): PaperPatternSection[] => [
     subParts: [
       {
         id: 'pb-eng-10-q4-part-summary',
-        label: FIXED_10TH_ENGLISH_HEADINGS.Q4_SUMMARY,
+        label: '',
         marks: 5,
         type: 'Summary',
         specificChapters: [],
@@ -919,11 +1146,11 @@ const build10thEnglishPunjabSections = (): PaperPatternSection[] => [
     id: 'pb-eng-10-q5-essay',
     type: 'Essay',
     heading: 'None',
-    title: `Q.5 ${FIXED_10TH_ENGLISH_HEADINGS.Q5_ESSAY} (OR) ${FIXED_10TH_ENGLISH_HEADINGS.Q5_PARAGRAPH}`,
+    title: `Q.5 ${FIXED_10TH_ENGLISH_HEADINGS.Q5_ESSAY}`,
     titleUrdu: '',
     titleFontSize: 10,
     hideSectionMarks: false,
-    hideSubPartMarks: false,
+    hideSubPartMarks: true,
     fixedHeading: true,
     questionCount: 1,
     attemptCount: 1,
@@ -932,7 +1159,7 @@ const build10thEnglishPunjabSections = (): PaperPatternSection[] => [
     subParts: [
       {
         id: 'pb-eng-10-q5-part-essay',
-        label: FIXED_10TH_ENGLISH_HEADINGS.Q5_ESSAY,
+        label: '',
         marks: 15,
         type: 'Essay',
         specificChapters: [],
@@ -1000,10 +1227,403 @@ const build10thEnglishPunjabSections = (): PaperPatternSection[] => [
   }
 ];
 
+export const FIXED_11TH_ENGLISH_ALTERNATIVE = {
+  Q8_HEADER: 'Alternate Question for Foreign / English Medium Candidates',
+  Q8_BODY: 'Foreign and English Medium candidate can write an essay on the given topic instead of translation.',
+  Q8_TOPIC: '“Village Life”'
+} as const;
+
+const numberToWordUpper = (n: number): string => {
+  const words: Record<number, string> = {
+    1: 'ONE',
+    2: 'TWO',
+    3: 'THREE',
+    4: 'FOUR',
+    5: 'FIVE',
+    6: 'SIX',
+    7: 'SEVEN',
+    8: 'EIGHT',
+    9: 'NINE',
+    10: 'TEN',
+    11: 'ELEVEN',
+    12: 'TWELVE'
+  };
+  return words[n] || String(n);
+};
+
+const getFixed11thMcqSubpartBody = (type?: string, fallbackLabel?: string): string => {
+  const t = (type || '').trim().toLowerCase();
+  if (t.includes('mean') || t.includes('synonym')) {
+    return 'Choose the right option of the underlined words (Book-I & Book-III).';
+  }
+  if (t.includes('verb')) {
+    return 'Choose the correct form of verb and fill up the bubbles.';
+  }
+  if (t === 'mcq' || t === 'mcqs') {
+    return 'Choose the right option for the following statements (Book-I & Book-III).';
+  }
+  return (fallbackLabel || '').trim().replace(/^(?:\([A-Z]\)|[A-Z][.)])\s*/i, '');
+};
+
+const getFixed12thMcqSubpartBody = (type?: string, fallbackLabel?: string): string => {
+  const t = (type || '').trim().toLowerCase();
+  if (t.includes('antonym')) {
+    return 'Choose the right option of the underlined words (Antonym).';
+  }
+  if (t.includes('mean') || t.includes('synonym')) {
+    return 'Choose the right option of the underlined words (Meaning).';
+  }
+  if (t.includes('prepos')) {
+    return 'Choose the right option of the appropriate prepositions and fill up the bubbles.';
+  }
+  if (t.includes('grammar')) {
+    return 'Choose the correct option according to grammar and fill up the bubbles.';
+  }
+  return (fallbackLabel || '').trim().replace(/^(?:\([A-Z]\)|[A-Z][.)])\s*/i, '');
+};
+
+/**
+ * Applies permanent 11th Class English main headings, sub-part instructions, and Paper Preview adjustments
+ * so both full-board and custom/saved 11th English papers render with:
+ * - (A), (B), (C) prefixed on MCQs sub-part headings
+ * - Dynamic sequential numbering (Q1..Q8 with Q7(a)/(b)/(c) grouping)
+ * - Q.5 Letter / Application with no main heading, sequential Q.N inline on Letter, and clean sub-part labels
+ * - Q.8 Translation alternate question block for Foreign / English Medium candidates
+ */
+export const apply11thEnglishPreviewAdjustments = (sections: PaperPatternSection[]): PaperPatternSection[] => {
+  const q7GroupTypes = new Set(['paraphrase', 'punctuation', 'pair of words', 'pairs']);
+  let currentQNum = 0;
+  let q7GroupNum: number | null = null;
+  let q7Occurrence = 0;
+  const totalQ7Parts = (sections || []).filter(s => q7GroupTypes.has((s.type || '').trim().toLowerCase())).length;
+
+  return (sections || []).map((sec) => {
+    const rawType = (sec.type || '').trim().toLowerCase();
+    const attempt = Math.max(1, Number(sec.attemptCount) || 1);
+
+    if (q7GroupTypes.has(rawType)) {
+      if (q7GroupNum === null) {
+        currentQNum += 1;
+        q7GroupNum = currentQNum;
+      }
+      const partLetter = String.fromCharCode(97 + q7Occurrence);
+      q7Occurrence += 1;
+      const prefix = totalQ7Parts >= 2 ? `Q${q7GroupNum}(${partLetter}).` : `Q${q7GroupNum}.`;
+
+      if (rawType === 'paraphrase') {
+        return {
+          ...sec,
+          title: `${prefix} Explain the following lines with reference to the context.`,
+          titleUrdu: '',
+          fixedHeading: true,
+          hideMainHeading: false,
+          firstPartPrefix: undefined
+        };
+      }
+      if (rawType === 'punctuation') {
+        return {
+          ...sec,
+          title: `${prefix} Punctuate the following extract from Book-I.`,
+          titleUrdu: '',
+          fixedHeading: true,
+          hideMainHeading: false,
+          firstPartPrefix: undefined
+        };
+      }
+      return {
+        ...sec,
+        title: `${prefix} Use any ${numberToWordUpper(attempt)} (${attempt}) of the following pairs of words in your own sentences.`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        firstPartPrefix: undefined
+      };
+    }
+
+    q7GroupNum = null;
+    q7Occurrence = 0;
+    currentQNum += 1;
+    const qNum = currentQNum;
+
+    // Q.1 MCQs — ensure (A), (B), (C) prefixes & permanent instructions on sub-part headings
+    if (isMcqSectionType(sec.type)) {
+      let activeIdx = 0;
+      const nextSubParts = Array.isArray(sec.subParts)
+        ? sec.subParts.map((part) => {
+            const hasQuestions = (part.questionCount ?? 1) > 0;
+            const letter = String.fromCharCode(65 + (hasQuestions ? activeIdx++ : activeIdx));
+            const body = getFixed11thMcqSubpartBody(part.type, part.label);
+            return {
+              ...part,
+              label: body ? `(${letter}) ${body}` : `(${letter})`
+            };
+          })
+        : sec.subParts;
+      return {
+        ...sec,
+        title: `Q${qNum}. Choose the right option and fill up the bubbles.`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        firstPartPrefix: undefined,
+        subParts: nextSubParts
+      };
+    }
+
+    // Q.2 SHORT (Book-I Short Stories)
+    if (rawType === 'short' || rawType === 'short questions' || rawType === 'sq') {
+      return {
+        ...sec,
+        title: `Q${qNum}. Answer (in 3-5 lines) any ${numberToWordUpper(attempt)} (${attempt}) of the following questions from Book-I (Short Stories).`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        firstPartPrefix: undefined
+      };
+    }
+
+    // Q.3 SHORT-Drama (Book-III One-Act Plays)
+    if (rawType === 'short-drama' || rawType === 'short drama') {
+      return {
+        ...sec,
+        title: `Q${qNum}. Answer (in 3-5 lines) any ${numberToWordUpper(attempt)} (${attempt}) of the following questions from Book-III (One-Act Plays).`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        firstPartPrefix: undefined
+      };
+    }
+
+    // Q.4 SHORT-Poetry (Book-III Poems)
+    if (rawType === 'short-poetry' || rawType === 'short poetry') {
+      return {
+        ...sec,
+        title: `Q${qNum}. Answer (in 3-5 lines) any ${numberToWordUpper(attempt)} (${attempt}) of the following questions from Book-III (Poems).`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        firstPartPrefix: undefined
+      };
+    }
+
+    // Q.5 Letter OR Application — hide main heading, put Q.N directly on the Letter question,
+    // clear redundant sub-part labels so "OR" sits cleanly between Letter and Application data
+    if (rawType === 'letter' || rawType === 'application') {
+      const nextSubParts = sec.subParts
+        ? sec.subParts.map((part) => ({
+            ...part,
+            label: ''
+          }))
+        : sec.subParts;
+      return {
+        ...sec,
+        title: '',
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: true,
+        firstPartPrefix: `Q.${qNum}`,
+        subParts: nextSubParts
+      };
+    }
+
+    // Q.6 Story
+    if (rawType === 'story') {
+      return {
+        ...sec,
+        title: `Q${qNum}. Write a story on any ${numberToWordUpper(attempt)} (${attempt}) of the following morals.`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        firstPartPrefix: undefined
+      };
+    }
+
+    // Q.8 Translation — attach Alternate Question block for Foreign / English Medium Candidates
+    if (rawType === 'translation' || rawType === 'translate') {
+      return {
+        ...sec,
+        title: `Q${qNum}. Translate the following passage into Urdu (Book-I Short Stories).`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        firstPartPrefix: undefined,
+        alternativeFooterHeader: FIXED_11TH_ENGLISH_ALTERNATIVE.Q8_HEADER,
+        alternativeFooterPrefix: `Q.${qNum}`,
+        alternativeFooterText: FIXED_11TH_ENGLISH_ALTERNATIVE.Q8_BODY,
+        alternativeFooterTopic: FIXED_11TH_ENGLISH_ALTERNATIVE.Q8_TOPIC
+      };
+    }
+
+    const cleanedTitle = (sec.title || '').trim().replace(/^Q\.?\s*\d+\.?\s*/i, '');
+    return {
+      ...sec,
+      title: cleanedTitle ? `Q${qNum}. ${cleanedTitle}` : `Q${qNum}. ${sec.type}`,
+      fixedHeading: true
+    };
+  });
+};
+
+export const FIXED_12TH_ENGLISH_ALTERNATIVE = {
+  Q8_BODY: 'English Medium / Foreign candidates will write a paragraph (150-200 words) on',
+  Q8_TOPIC: '“Artificial Intelligence.”'
+} as const;
+
+/**
+ * Applies permanent 12th Class English main headings, sub-part instructions, and Paper Preview adjustments
+ * so both full-board and custom/saved 12th English papers render with:
+ * - (A), (B), (C), (D) prefixed on MCQs sub-part headings
+ * - Dynamic sequential numbering (Q.1..Q.8)
+ * - Critical Appreciation (Q.5) with no main heading and sequential Q.N inline with the question text
+ * - Translate (Q.8) without OR and with the English Medium / Foreign candidates alternate footer
+ */
+export const apply12thEnglishPreviewAdjustments = (sections: PaperPatternSection[]): PaperPatternSection[] => {
+  return (sections || []).map((sec, idx) => {
+    const qNum = idx + 1;
+    const rawType = (sec.type || '').trim().toLowerCase();
+    const attempt = Math.max(1, Number(sec.attemptCount) || 1);
+
+    // Q.1 MCQs — ensure (A), (B), (C), (D) prefixes & permanent instructions on sub-part headings
+    if (isMcqSectionType(sec.type)) {
+      let activeIdx = 0;
+      const nextSubParts = Array.isArray(sec.subParts)
+        ? sec.subParts.map((part) => {
+            const hasQuestions = (part.questionCount ?? 1) > 0;
+            const letter = String.fromCharCode(65 + (hasQuestions ? activeIdx++ : activeIdx));
+            const body = getFixed12thMcqSubpartBody(part.type, part.label);
+            return {
+              ...part,
+              label: body ? `(${letter}) ${body}` : `(${letter})`
+            };
+          })
+        : sec.subParts;
+      return {
+        ...sec,
+        title: `Q.${qNum} Choose the right option and fill up the bubbles.`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        firstPartPrefix: undefined,
+        subParts: nextSubParts
+      };
+    }
+
+    // Q.2 SHORT-prose
+    if (rawType === 'short-prose' || rawType === 'short prose') {
+      return {
+        ...sec,
+        title: `Q.${qNum} Write short answers (in 3-5 lines) to any ${numberToWordUpper(attempt)} (${attempt}) questions from Prose.`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        firstPartPrefix: undefined
+      };
+    }
+
+    // Q.3 SHORT-Drama
+    if (rawType === 'short-drama' || rawType === 'short drama') {
+      return {
+        ...sec,
+        title: `Q.${qNum} Write short answers (in 3-5 lines) to any ${numberToWordUpper(attempt)} (${attempt}) questions from Drama.`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        firstPartPrefix: undefined
+      };
+    }
+
+    // Q.4 SHORT-Novel
+    if (rawType === 'short-novel' || rawType === 'short novel') {
+      return {
+        ...sec,
+        title: `Q.${qNum} Write short answers (in 3-5 lines) to any ${numberToWordUpper(attempt)} (${attempt}) questions from the Novel.`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        firstPartPrefix: undefined
+      };
+    }
+
+    // Q.5 Critical Appreciation — hide main heading, place Q.N directly inline with question data
+    if (rawType === 'critical appreciation' || rawType === 'critical-appreciation') {
+      return {
+        ...sec,
+        title: '',
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: true,
+        firstPartPrefix: `Q.${qNum}`
+      };
+    }
+
+    // Q.6 Essay
+    if (rawType === 'essay') {
+      return {
+        ...sec,
+        title: `Q.${qNum} Write an essay (300-400 words) on any ${numberToWordUpper(attempt)} (${attempt}) of the following topics.`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        firstPartPrefix: undefined
+      };
+    }
+
+    // Q.7 Idioms
+    if (rawType === 'idioms' || rawType === 'idiom') {
+      return {
+        ...sec,
+        title: `Q.${qNum} Use any ${numberToWordUpper(attempt)} (${attempt}) of the following idioms / phrasal verbs in sentences of your own.`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        firstPartPrefix: undefined
+      };
+    }
+
+    // Q.8 Translate — no OR sub-part; attach English Medium / Foreign candidates alternate heading below
+    if (rawType === 'translate' || rawType === 'translation') {
+      const nonAltSubParts = sec.subParts
+        ? sec.subParts.filter(p => !p.isAlternative && (p.type || '').trim().toLowerCase() !== 'alternate')
+        : undefined;
+      return {
+        ...sec,
+        title: `Q.${qNum} Translate the following passage into English.`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        firstPartPrefix: undefined,
+        subParts: nonAltSubParts && nonAltSubParts.length > 1 ? nonAltSubParts : undefined,
+        alternativeFooterHeader: undefined,
+        alternativeFooterPrefix: `Q.${qNum}`,
+        alternativeFooterText: FIXED_12TH_ENGLISH_ALTERNATIVE.Q8_BODY,
+        alternativeFooterTopic: FIXED_12TH_ENGLISH_ALTERNATIVE.Q8_TOPIC
+      };
+    }
+
+    // Alternate standalone section (if ever added separately)
+    if (rawType === 'alternate') {
+      return {
+        ...sec,
+        title: `Q.${qNum} ${FIXED_12TH_ENGLISH_ALTERNATIVE.Q8_BODY}`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        firstPartPrefix: undefined
+      };
+    }
+
+    const cleanedTitle = (sec.title || '').trim().replace(/^Q\.?\s*\d+\.?\s*/i, '');
+    return {
+      ...sec,
+      title: cleanedTitle ? `Q.${qNum} ${cleanedTitle}` : `Q.${qNum} ${sec.type}`,
+      fixedHeading: true
+    };
+  });
+};
+
 const build11thEnglishPunjabSections = (): PaperPatternSection[] => [
   {
     id: 'pb-eng-11-q1-mcq',
-    type: 'MCQ',
+    type: 'MCQs',
     heading: 'OBJECTIVE PART',
     title: 'Q1. Choose the right option and fill up the bubbles.',
     titleUrdu: '',
@@ -1017,7 +1637,7 @@ const build11thEnglishPunjabSections = (): PaperPatternSection[] => [
     subParts: [
       {
         id: 'pb-eng-11-q1-meaning',
-        label: 'Choose the right option of the underlined words (Book-I & Book-III).',
+        label: '(A) Choose the right option of the underlined words (Book-I & Book-III).',
         marks: 1,
         type: 'Meaning',
         specificChapters: [],
@@ -1026,10 +1646,10 @@ const build11thEnglishPunjabSections = (): PaperPatternSection[] => [
         isAlternative: false
       },
       {
-        id: 'pb-eng-11-q1-grammar',
-        label: 'Choose the right option for the following statements (Book-I & Book-III).',
+        id: 'pb-eng-11-q1-mcq',
+        label: '(B) Choose the right option for the following statements (Book-I & Book-III).',
         marks: 1,
-        type: 'Grammar',
+        type: 'MCQ',
         specificChapters: [],
         questionCount: 5,
         attemptCount: 5,
@@ -1037,7 +1657,7 @@ const build11thEnglishPunjabSections = (): PaperPatternSection[] => [
       },
       {
         id: 'pb-eng-11-q1-verb',
-        label: 'Choose the correct form of verb and fill up the bubbles.',
+        label: '(C) Choose the correct form of verb and fill up the bubbles.',
         marks: 1,
         type: 'Verb',
         specificChapters: [],
@@ -1049,21 +1669,21 @@ const build11thEnglishPunjabSections = (): PaperPatternSection[] => [
   },
   {
     id: 'pb-eng-11-q2-short-book1',
-    type: 'Short',
+    type: 'SHORT',
     heading: 'SECTION – I',
-    title: 'Q2. Answer (in 3-5 lines) any SIX (6) of the following questions from Book-I (Short Stories).',
+    title: 'Q2. Answer (in 3-5 lines) any SEVEN (7) of the following questions from Book-I (Short Stories).',
     titleUrdu: '',
     titleFontSize: 10,
     hideSectionMarks: false,
     hideSubPartMarks: false,
-    questionCount: 9,
-    attemptCount: 6,
+    questionCount: 10,
+    attemptCount: 7,
     marksPerQuestion: 2,
     specificChapters: []
   },
   {
     id: 'pb-eng-11-q3-short-plays',
-    type: 'Short',
+    type: 'SHORT-Drama',
     heading: 'None',
     title: 'Q3. Answer (in 3-5 lines) any FIVE (5) of the following questions from Book-III (One-Act Plays).',
     titleUrdu: '',
@@ -1077,15 +1697,15 @@ const build11thEnglishPunjabSections = (): PaperPatternSection[] => [
   },
   {
     id: 'pb-eng-11-q4-short-poems',
-    type: 'Short',
+    type: 'SHORT-Poetry',
     heading: 'None',
-    title: 'Q4. Answer (in 3-5 lines) any FOUR (4) of the following questions from Book-III (Poems).',
+    title: 'Q4. Answer (in 3-5 lines) any THREE (3) of the following questions from Book-III (Poems).',
     titleUrdu: '',
     titleFontSize: 10,
     hideSectionMarks: false,
     hideSubPartMarks: false,
-    questionCount: 6,
-    attemptCount: 4,
+    questionCount: 5,
+    attemptCount: 3,
     marksPerQuestion: 2,
     specificChapters: []
   },
@@ -1093,11 +1713,13 @@ const build11thEnglishPunjabSections = (): PaperPatternSection[] => [
     id: 'pb-eng-11-q5-letter-app',
     type: 'Letter',
     heading: 'SECTION – II',
-    title: 'Q5. Write a Letter OR an Application.',
+    title: '',
     titleUrdu: '',
     titleFontSize: 10,
     hideSectionMarks: false,
     hideSubPartMarks: false,
+    hideMainHeading: true,
+    firstPartPrefix: 'Q.5',
     questionCount: 1,
     attemptCount: 1,
     marksPerQuestion: 10,
@@ -1105,7 +1727,7 @@ const build11thEnglishPunjabSections = (): PaperPatternSection[] => [
     subParts: [
       {
         id: 'pb-eng-11-q5-part-letter',
-        label: 'Write a Letter to...',
+        label: '',
         marks: 10,
         type: 'Letter',
         specificChapters: [],
@@ -1115,7 +1737,7 @@ const build11thEnglishPunjabSections = (): PaperPatternSection[] => [
       },
       {
         id: 'pb-eng-11-q5-part-application',
-        label: 'Write an Application to the Principal...',
+        label: '',
         marks: 10,
         type: 'Application',
         specificChapters: [],
@@ -1169,7 +1791,7 @@ const build11thEnglishPunjabSections = (): PaperPatternSection[] => [
   },
   {
     id: 'pb-eng-11-q7c-pairs',
-    type: 'Pair of words',
+    type: 'Pair of Words',
     heading: 'None',
     title: 'Q7(c). Use any FIVE (5) of the following pairs of words in your own sentences.',
     titleUrdu: '',
@@ -1183,13 +1805,17 @@ const build11thEnglishPunjabSections = (): PaperPatternSection[] => [
   },
   {
     id: 'pb-eng-11-q8-translate',
-    type: 'Translate',
+    type: 'Translation',
     heading: 'None',
     title: 'Q8. Translate the following passage into Urdu (Book-I Short Stories).',
     titleUrdu: '',
     titleFontSize: 10,
     hideSectionMarks: false,
     hideSubPartMarks: false,
+    alternativeFooterHeader: FIXED_11TH_ENGLISH_ALTERNATIVE.Q8_HEADER,
+    alternativeFooterPrefix: 'Q.8',
+    alternativeFooterText: FIXED_11TH_ENGLISH_ALTERNATIVE.Q8_BODY,
+    alternativeFooterTopic: FIXED_11TH_ENGLISH_ALTERNATIVE.Q8_TOPIC,
     questionCount: 1,
     attemptCount: 1,
     marksPerQuestion: 15,
@@ -1200,9 +1826,9 @@ const build11thEnglishPunjabSections = (): PaperPatternSection[] => [
 const build12thEnglishPunjabSections = (): PaperPatternSection[] => [
   {
     id: 'pb-eng-12-q1-mcq',
-    type: 'MCQ',
+    type: 'MCQs',
     heading: 'OBJECTIVE PART',
-    title: 'Q1. Choose the right option and fill up the bubbles.',
+    title: 'Q.1 Choose the right option and fill up the bubbles.',
     titleUrdu: '',
     titleFontSize: 10,
     hideSectionMarks: false,
@@ -1214,27 +1840,37 @@ const build12thEnglishPunjabSections = (): PaperPatternSection[] => [
     subParts: [
       {
         id: 'pb-eng-12-q1-meaning',
-        label: 'Choose the right option of the underlined words (Book-II & Mr. Chips).',
+        label: '(A) Choose the right option of the underlined words (Meaning).',
         marks: 1,
         type: 'Meaning',
         specificChapters: [],
-        questionCount: 10,
-        attemptCount: 10,
+        questionCount: 7,
+        attemptCount: 7,
         isAlternative: false
       },
       {
-        id: 'pb-eng-12-q1-prepositions',
-        label: 'Choose the right option of the appropriate prepositions and fill up the bubbles.',
+        id: 'pb-eng-12-q1-antonym',
+        label: '(B) Choose the right option of the underlined words (Antonym).',
         marks: 1,
-        type: 'Grammar',
+        type: 'Antonym',
+        specificChapters: [],
+        questionCount: 3,
+        attemptCount: 3,
+        isAlternative: false
+      },
+      {
+        id: 'pb-eng-12-q1-preposition',
+        label: '(C) Choose the right option of the appropriate prepositions and fill up the bubbles.',
+        marks: 1,
+        type: 'Preposition',
         specificChapters: [],
         questionCount: 5,
         attemptCount: 5,
         isAlternative: false
       },
       {
-        id: 'pb-eng-12-q1-correction',
-        label: 'Choose the correct sentence and fill up the bubbles.',
+        id: 'pb-eng-12-q1-grammar',
+        label: '(D) Choose the correct option according to grammar and fill up the bubbles.',
         marks: 1,
         type: 'Grammar',
         specificChapters: [],
@@ -1246,65 +1882,9 @@ const build12thEnglishPunjabSections = (): PaperPatternSection[] => [
   },
   {
     id: 'pb-eng-12-q2-short-prose',
-    type: 'Short',
+    type: 'SHORT-prose',
     heading: 'SECTION – I',
-    title: 'Q2. Write short answers (in 3-5 lines) to any SIX (6) questions from Book-II (Modern Prose, Part-I).',
-    titleUrdu: '',
-    titleFontSize: 10,
-    hideSectionMarks: false,
-    hideSubPartMarks: false,
-    questionCount: 9,
-    attemptCount: 6,
-    marksPerQuestion: 2,
-    specificChapters: []
-  },
-  {
-    id: 'pb-eng-12-q3-short-heroes',
-    type: 'Short',
-    heading: 'None',
-    title: 'Q3. Write short answers (in 3-5 lines) to any SIX (6) questions from Book-II (Heroes, Part-II).',
-    titleUrdu: '',
-    titleFontSize: 10,
-    hideSectionMarks: false,
-    hideSubPartMarks: false,
-    questionCount: 8,
-    attemptCount: 6,
-    marksPerQuestion: 2,
-    specificChapters: []
-  },
-  {
-    id: 'pb-eng-12-q4-short-chips',
-    type: 'Short',
-    heading: 'None',
-    title: 'Q4. Write short answers (in 3-5 lines) to any EIGHT (8) questions from the Novel (Goodbye, Mr. Chips).',
-    titleUrdu: '',
-    titleFontSize: 10,
-    hideSectionMarks: false,
-    hideSubPartMarks: false,
-    questionCount: 12,
-    attemptCount: 8,
-    marksPerQuestion: 2,
-    specificChapters: []
-  },
-  {
-    id: 'pb-eng-12-q5-essay',
-    type: 'Essay',
-    heading: 'SECTION – II',
-    title: 'Q5. Write an essay (300-400 words) on any ONE (1) of the following topics.',
-    titleUrdu: '',
-    titleFontSize: 10,
-    hideSectionMarks: false,
-    hideSubPartMarks: false,
-    questionCount: 4,
-    attemptCount: 1,
-    marksPerQuestion: 15,
-    specificChapters: []
-  },
-  {
-    id: 'pb-eng-12-q6-idioms',
-    type: 'Idioms',
-    heading: 'None',
-    title: 'Q6. Use any FIVE (5) of the following idioms / phrasal verbs in sentences of your own.',
+    title: 'Q.2 Write short answers (in 3-5 lines) to any FIVE (5) questions from Prose.',
     titleUrdu: '',
     titleFontSize: 10,
     hideSectionMarks: false,
@@ -1315,14 +1895,89 @@ const build12thEnglishPunjabSections = (): PaperPatternSection[] => [
     specificChapters: []
   },
   {
-    id: 'pb-eng-12-q7-translate-eng',
-    type: 'Translate passage to English',
+    id: 'pb-eng-12-q3-short-drama',
+    type: 'SHORT-Drama',
     heading: 'None',
-    title: 'Q7. Translate the following passage into English.',
+    title: 'Q.3 Write short answers (in 3-5 lines) to any FIVE (5) questions from Drama.',
     titleUrdu: '',
     titleFontSize: 10,
     hideSectionMarks: false,
     hideSubPartMarks: false,
+    questionCount: 8,
+    attemptCount: 5,
+    marksPerQuestion: 2,
+    specificChapters: []
+  },
+  {
+    id: 'pb-eng-12-q4-short-novel',
+    type: 'SHORT-Novel',
+    heading: 'None',
+    title: 'Q.4 Write short answers (in 3-5 lines) to any FIVE (5) questions from the Novel.',
+    titleUrdu: '',
+    titleFontSize: 10,
+    hideSectionMarks: false,
+    hideSubPartMarks: false,
+    questionCount: 8,
+    attemptCount: 5,
+    marksPerQuestion: 2,
+    specificChapters: []
+  },
+  {
+    id: 'pb-eng-12-q5-critical-appreciation',
+    type: 'Critical Appreciation',
+    heading: 'SECTION – II',
+    title: '',
+    titleUrdu: '',
+    titleFontSize: 10,
+    hideSectionMarks: false,
+    hideSubPartMarks: false,
+    hideMainHeading: true,
+    firstPartPrefix: 'Q.5',
+    questionCount: 1,
+    attemptCount: 1,
+    marksPerQuestion: 5,
+    specificChapters: []
+  },
+  {
+    id: 'pb-eng-12-q6-essay',
+    type: 'Essay',
+    heading: 'None',
+    title: 'Q.6 Write an essay (300-400 words) on any ONE (1) of the following topics.',
+    titleUrdu: '',
+    titleFontSize: 10,
+    hideSectionMarks: false,
+    hideSubPartMarks: false,
+    questionCount: 4,
+    attemptCount: 1,
+    marksPerQuestion: 15,
+    specificChapters: []
+  },
+  {
+    id: 'pb-eng-12-q7-idioms',
+    type: 'Idioms',
+    heading: 'None',
+    title: 'Q.7 Use any FIVE (5) of the following idioms / phrasal verbs in sentences of your own.',
+    titleUrdu: '',
+    titleFontSize: 10,
+    hideSectionMarks: false,
+    hideSubPartMarks: false,
+    questionCount: 8,
+    attemptCount: 5,
+    marksPerQuestion: 2,
+    specificChapters: []
+  },
+  {
+    id: 'pb-eng-12-q8-translate',
+    type: 'Translate',
+    heading: 'None',
+    title: 'Q.8 Translate the following passage into English.',
+    titleUrdu: '',
+    titleFontSize: 10,
+    hideSectionMarks: false,
+    hideSubPartMarks: false,
+    alternativeFooterPrefix: 'Q.8',
+    alternativeFooterText: FIXED_12TH_ENGLISH_ALTERNATIVE.Q8_BODY,
+    alternativeFooterTopic: FIXED_12TH_ENGLISH_ALTERNATIVE.Q8_TOPIC,
     questionCount: 1,
     attemptCount: 1,
     marksPerQuestion: 15,
@@ -1397,8 +2052,386 @@ export const getPunjabEnglishFullBoardPattern = (
   };
 };
 
+const build4thTo8thEnglishSections = (grade: ElementaryEnglishGrade): PaperPatternSection[] => [
+  {
+    id: `pb-eng-${grade}-q1-mcq`,
+    type: 'MCQ',
+    heading: 'OBJECTIVE PART',
+    title: `Q.1 ${FIXED_4TH_TO_8TH_ENGLISH_HEADINGS.Q1_BODY}`,
+    titleUrdu: '',
+    titleFontSize: 10,
+    hideSectionMarks: false,
+    hideSubPartMarks: false,
+    fixedHeading: true,
+    questionCount: 10,
+    attemptCount: 10,
+    marksPerQuestion: 1,
+    specificChapters: []
+  },
+  {
+    id: `pb-eng-${grade}-q2-short`,
+    type: 'Short',
+    heading: 'SUBJECTIVE PART',
+    title: 'Q.2 Answer any FIVE of the following questions.',
+    titleUrdu: '',
+    titleFontSize: 10,
+    hideSectionMarks: false,
+    hideSubPartMarks: false,
+    fixedHeading: true,
+    questionCount: 8,
+    attemptCount: 5,
+    marksPerQuestion: 2,
+    specificChapters: []
+  },
+  {
+    id: `pb-eng-${grade}-q3-translation`,
+    type: 'Translation',
+    heading: 'None',
+    title: 'Q.3 Translate any ONE of the following paragraphs into Urdu.',
+    titleUrdu: '',
+    titleFontSize: 10,
+    hideSectionMarks: false,
+    hideSubPartMarks: false,
+    fixedHeading: true,
+    questionCount: 2,
+    attemptCount: 1,
+    marksPerQuestion: 5,
+    specificChapters: []
+  },
+  {
+    id: `pb-eng-${grade}-q4-summary`,
+    type: 'Summary',
+    heading: 'None',
+    title: '',
+    titleUrdu: '',
+    titleFontSize: 10,
+    hideSectionMarks: false,
+    hideSubPartMarks: false,
+    fixedHeading: true,
+    hideMainHeading: true,
+    firstPartPrefix: 'Q.4',
+    questionCount: 1,
+    attemptCount: 1,
+    marksPerQuestion: 5,
+    specificChapters: [],
+    subParts: [
+      {
+        id: `pb-eng-${grade}-q4-part-summary`,
+        label: '',
+        marks: 5,
+        type: 'Summary',
+        specificChapters: [],
+        questionCount: 1,
+        attemptCount: 1,
+        isAlternative: false
+      },
+      {
+        id: `pb-eng-${grade}-q4-part-paraphrase`,
+        label: FIXED_4TH_TO_8TH_ENGLISH_HEADINGS.Q4_PARAPHRASE,
+        marks: 5,
+        type: 'Paraphrase',
+        specificChapters: [],
+        questionCount: 1,
+        attemptCount: 1,
+        isAlternative: true
+      }
+    ]
+  },
+  {
+    id: `pb-eng-${grade}-q5-letter`,
+    type: 'Letter',
+    heading: 'None',
+    title: '',
+    titleUrdu: '',
+    titleFontSize: 10,
+    hideSectionMarks: false,
+    hideSubPartMarks: false,
+    fixedHeading: true,
+    hideMainHeading: true,
+    firstPartPrefix: 'Q.5',
+    questionCount: 1,
+    attemptCount: 1,
+    marksPerQuestion: 5,
+    specificChapters: []
+  },
+  {
+    id: `pb-eng-${grade}-q6-application`,
+    type: 'Application',
+    heading: 'None',
+    title: '',
+    titleUrdu: '',
+    titleFontSize: 10,
+    hideSectionMarks: false,
+    hideSubPartMarks: false,
+    fixedHeading: true,
+    hideMainHeading: true,
+    firstPartPrefix: 'Q.6',
+    questionCount: 1,
+    attemptCount: 1,
+    marksPerQuestion: 5,
+    specificChapters: []
+  },
+  {
+    id: `pb-eng-${grade}-q7-story`,
+    type: 'Story',
+    heading: 'None',
+    title: '',
+    titleUrdu: '',
+    titleFontSize: 10,
+    hideSectionMarks: false,
+    hideSubPartMarks: false,
+    fixedHeading: true,
+    hideMainHeading: true,
+    firstPartPrefix: 'Q.7',
+    questionCount: 1,
+    attemptCount: 1,
+    marksPerQuestion: 5,
+    specificChapters: []
+  },
+  {
+    id: `pb-eng-${grade}-q8-essay`,
+    type: 'Essay',
+    heading: 'None',
+    title: `Q.8 ${FIXED_4TH_TO_8TH_ENGLISH_HEADINGS.Q8_ESSAY}`,
+    titleUrdu: '',
+    titleFontSize: 10,
+    hideSectionMarks: false,
+    hideSubPartMarks: true,
+    fixedHeading: true,
+    questionCount: 1,
+    attemptCount: 1,
+    marksPerQuestion: 10,
+    specificChapters: [],
+    subParts: [
+      {
+        id: `pb-eng-${grade}-q8-part-essay`,
+        label: '',
+        marks: 10,
+        type: 'Essay',
+        specificChapters: [],
+        questionCount: 3,
+        attemptCount: 1,
+        isAlternative: false
+      },
+      {
+        id: `pb-eng-${grade}-q8-part-paragraph`,
+        label: FIXED_4TH_TO_8TH_ENGLISH_HEADINGS.Q8_PARAGRAPH,
+        marks: 10,
+        type: 'Paragraph',
+        specificChapters: [],
+        questionCount: 3,
+        attemptCount: 1,
+        isAlternative: true
+      }
+    ]
+  },
+  {
+    id: `pb-eng-${grade}-q9-dialogue`,
+    type: 'Dialogue',
+    heading: 'None',
+    title: '',
+    titleUrdu: '',
+    titleFontSize: 10,
+    hideSectionMarks: false,
+    hideSubPartMarks: false,
+    fixedHeading: true,
+    hideMainHeading: true,
+    firstPartPrefix: 'Q.9',
+    questionCount: 1,
+    attemptCount: 1,
+    marksPerQuestion: 5,
+    specificChapters: []
+  }
+];
+
+/**
+ * Applies dynamic sequential numbering and clean headings for 4th, 5th, 6th, 7th, and 8th Class English:
+ * - Q.1 MCQ (10/10)
+ * - Q.2 Short (5/8)
+ * - Q.3 Translation (1/2)
+ * - Q.4 Summary OR Paraphrase (like 9th Class English — Q.N inline on Summary, Paraphrase heading after OR)
+ * - Q.5 Letter, Q.6 Application, Q.7 Story (no main heading, Q.N inline with the data question)
+ * - Q.8 Essay OR Paragraph (main heading for Essay, Paragraph heading after OR)
+ * - Q.9 Dialogue (no main heading, Q.N inline with the data question)
+ */
+export const apply4thTo8thEnglishAdjustments = (sections: PaperPatternSection[]): PaperPatternSection[] => {
+  return (sections || []).map((sec, idx) => {
+    const qNum = idx + 1;
+    const rawType = (sec.type || '').trim().toLowerCase();
+    const attempt = Math.max(1, Number(sec.attemptCount) || 1);
+
+    // Q.1 MCQ
+    if (isMcqSectionType(sec.type)) {
+      return {
+        ...sec,
+        title: `Q.${qNum} ${FIXED_4TH_TO_8TH_ENGLISH_HEADINGS.Q1_BODY}`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        firstPartPrefix: undefined
+      };
+    }
+
+    // Q.2 Short
+    if (rawType === 'short' || rawType === 'short questions' || rawType === 'sq') {
+      return {
+        ...sec,
+        title: `Q.${qNum} Answer any ${numberToWordUpper(attempt)} of the following questions.`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        firstPartPrefix: undefined
+      };
+    }
+
+    // Q.3 Translation
+    if (rawType === 'translation' || rawType === 'translate') {
+      return {
+        ...sec,
+        title: `Q.${qNum} Translate any ${numberToWordUpper(attempt)} of the following paragraphs into Urdu.`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        firstPartPrefix: undefined,
+        alternativeFooterText: undefined
+      };
+    }
+
+    // Q.4 Summary OR Paraphrase (exact same pattern as 9th Class English)
+    if (rawType === 'summary' || rawType === 'paraphrase') {
+      if (rawType === 'paraphrase' && (!sec.subParts || sec.subParts.length === 0)) {
+        return {
+          ...sec,
+          title: `Q.${qNum} ${FIXED_4TH_TO_8TH_ENGLISH_HEADINGS.Q4_PARAPHRASE}`,
+          titleUrdu: '',
+          fixedHeading: true,
+          hideMainHeading: false,
+          firstPartPrefix: undefined,
+          alternativeFooterText: undefined
+        };
+      }
+      const nextSubParts = (sec.subParts || []).map((p) => {
+        const pType = (p.type || '').trim().toLowerCase();
+        if (pType.includes('paraphrase')) {
+          return {
+            ...p,
+            label: FIXED_4TH_TO_8TH_ENGLISH_HEADINGS.Q4_PARAPHRASE
+          };
+        }
+        return {
+          ...p,
+          label: ''
+        };
+      });
+      return {
+        ...sec,
+        title: '',
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: true,
+        firstPartPrefix: `Q.${qNum}`,
+        alternativeFooterText: undefined,
+        subParts: sec.subParts ? nextSubParts : sec.subParts
+      };
+    }
+
+    // Q.5 Letter, Q.6 Application, Q.7 Story, Q.9 Dialogue — NO main heading, just Q.N inline with data question
+    if (
+      rawType === 'letter' ||
+      rawType === 'application' ||
+      rawType === 'story' ||
+      rawType === 'dialogue'
+    ) {
+      return {
+        ...sec,
+        title: '',
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: true,
+        firstPartPrefix: `Q.${qNum}`,
+        alternativeFooterText: undefined
+      };
+    }
+
+    // Q.8 Essay OR Paragraph (like 10th Class English Q.5)
+    if (rawType === 'essay' || rawType === 'paragraph') {
+      const hasSubParts = Boolean(sec.subParts && sec.subParts.length > 0);
+      if (rawType === 'paragraph' && !hasSubParts) {
+        return {
+          ...sec,
+          title: `Q.${qNum} ${FIXED_4TH_TO_8TH_ENGLISH_HEADINGS.Q8_PARAGRAPH}`,
+          titleUrdu: '',
+          fixedHeading: true,
+          hideMainHeading: false,
+          firstPartPrefix: undefined
+        };
+      }
+      const nextSubParts = (sec.subParts || []).map((p, pIdx) => {
+        const pType = (p.type || '').trim().toLowerCase();
+        if (pType.includes('paragraph')) {
+          return {
+            ...p,
+            label: pIdx === 0 && !p.isAlternative ? '' : FIXED_4TH_TO_8TH_ENGLISH_HEADINGS.Q8_PARAGRAPH
+          };
+        }
+        return {
+          ...p,
+          label: ''
+        };
+      });
+      const firstSubType = (sec.subParts?.[0]?.type || '').trim().toLowerCase();
+      const mainBody =
+        firstSubType.includes('paragraph')
+          ? FIXED_4TH_TO_8TH_ENGLISH_HEADINGS.Q8_PARAGRAPH
+          : FIXED_4TH_TO_8TH_ENGLISH_HEADINGS.Q8_ESSAY;
+      return {
+        ...sec,
+        title: `Q.${qNum} ${mainBody}`,
+        titleUrdu: '',
+        fixedHeading: true,
+        hideMainHeading: false,
+        hideSubPartMarks: hasSubParts ? true : sec.hideSubPartMarks,
+        firstPartPrefix: undefined,
+        subParts: sec.subParts ? nextSubParts : sec.subParts
+      };
+    }
+
+    const cleanedTitle = (sec.title || '').trim().replace(/^Q\.?\s*\d+\.?\s*/i, '');
+    return {
+      ...sec,
+      title: cleanedTitle ? `Q.${qNum} ${cleanedTitle}` : `Q.${qNum} ${sec.type}`,
+      fixedHeading: true
+    };
+  });
+};
+
+/**
+ * Returns the complete default Paper Pattern for 4th, 5th, 6th, 7th, or 8th Class English (60 Marks).
+ */
+export const get4thTo8thEnglishDefaultPattern = (
+  classLevel: string,
+  subject: string = 'English'
+): PaperPattern | null => {
+  if (!is4thTo8thEnglishClass(classLevel, subject)) return null;
+  const grade = getElementaryEnglishGrade(classLevel);
+  if (!grade) return null;
+
+  const sections = build4thTo8thEnglishSections(grade);
+  return {
+    id: `punjab-board-english-${grade}-full`,
+    name: `${grade} English Full Paper Pattern`,
+    description: `${grade} Class English Complete Paper Pattern (60 Marks).`,
+    totalMarks: 60,
+    timeAllowed: '2:00 Hours',
+    classLevel: classLevel || `${grade} Class`,
+    subject: subject || 'English',
+    sections
+  };
+};
+
 /**
  * Resolves the default Full Board Pattern for any class & subject:
+ * - For English 4th, 5th, 6th, 7th, 8th: guarantees the built-in Q.1–Q.9 English pattern.
  * - For English 9th, 10th, 11th, 12th: prefers a complete saved Full Board Pattern from DB
  *   (75+ marks for 9th/10th, 90+ marks for 11th/12th, with >= 5 sections) if available;
  *   otherwise guarantees the built-in official Punjab Full Board Paper Pattern.
@@ -1411,15 +2444,19 @@ export const resolveDefaultBoardPattern = (
 ): PaperPattern | null => {
   const dbFullBoard = pickFullBoardPattern(availablePatterns);
 
+  if (is4thTo8thEnglishClass(classLevel, subject)) {
+    return get4thTo8thEnglishDefaultPattern(classLevel, subject) || dbFullBoard;
+  }
+
   if (isPunjabEnglishBoardClass(classLevel, subject)) {
     const grade = getEnglishBoardGrade(classLevel);
-    // For 9th Class English, always use the permanent official 9th English Full Board Pattern
-    // so the fixed Q.1–Q.9 main question headings (including Q.2 (a) & Q.2 (b), Q.6, Q.8 Alternative) are guaranteed.
-    if (grade === '9th') {
+    // For 9th, 11th, and 12th Class English, always use the official built-in Punjab Board pattern
+    // so canonical types (e.g., 11th/12th MCQs sub-parts, SHORT-prose/Drama/Novel, etc.) and headings are guaranteed.
+    if (grade === '9th' || grade === '11th' || grade === '12th') {
       return getPunjabEnglishFullBoardPattern(classLevel, subject) || dbFullBoard;
     }
 
-    const minExpectedMarks = grade === '11th' || grade === '12th' ? 90 : 70;
+    const minExpectedMarks = 70;
 
     if (dbFullBoard && Array.isArray(dbFullBoard.sections) && dbFullBoard.sections.length >= 5) {
       const dbMarks =
@@ -1435,3 +2472,4 @@ export const resolveDefaultBoardPattern = (
 
   return dbFullBoard;
 };
+

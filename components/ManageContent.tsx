@@ -5,6 +5,15 @@ import { getSubjects } from '../services/subjectService';
 import { getChapters, getChapterCountsByClass, getVisibilitySettings, toggleVisibility, VisibilityState, deleteChapterPermanently } from '../services/chapterService';
 import { getQuestionsForChapters, updateChapterQuestion, deleteChapterQuestion, getAllClassUploadedContent, deleteSubtopicPermanently } from '../services/questionService';
 import { getAllKnownQuestionTypes, registerQuestionTypes, deduplicateTypes, DEFAULT_PREDEFINED_TYPES } from '../services/questionTypeService';
+import {
+  is11thEnglishClass,
+  is12thEnglishClass,
+  is4thTo8thEnglishClass,
+  isMcqSectionType,
+  ENGLISH_11TH_ALL_CONTENT_TYPES,
+  ENGLISH_12TH_ALL_CONTENT_TYPES,
+  ENGLISH_4TH_TO_8TH_ALLOWED_TYPES
+} from '../services/punjabEnglishBoardPatterns';
 import { useBackHandler, pushBackGuard } from '../services/backNavigationService';
 import { Button } from './Button';
 import { Input } from './Input'; 
@@ -69,7 +78,7 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
 
   const hasOptionsBlock = (type?: string, options?: string[], optionsUrdu?: string[]) => {
     const upper = (type || '').toUpperCase().trim();
-    if (['MCQ', 'VERB', 'SPELLING', 'MEANING', 'GRAMMAR'].includes(upper)) return true;
+    if (isMcqSectionType(upper) || ['VERB', 'SPELLING', 'MEANING', 'GRAMMAR'].includes(upper)) return true;
     if (Array.isArray(options) && options.some(o => Boolean(o && o.trim()))) return true;
     if (Array.isArray(optionsUrdu) && optionsUrdu.some(o => Boolean(o && o.trim()))) return true;
     return false;
@@ -147,8 +156,16 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
           ...chaptersList.flatMap(ch => ch.availableQuestionTypes || [])
         ]);
         try {
-          const allTypes = await getAllKnownQuestionTypes(subject, false, loadedTypes);
-          setAvailableTypes(allTypes);
+          if (is11thEnglishClass(selectedClass, subject)) {
+            setAvailableTypes(deduplicateTypes([...ENGLISH_11TH_ALL_CONTENT_TYPES, ...loadedTypes]));
+          } else if (is12thEnglishClass(selectedClass, subject)) {
+            setAvailableTypes(deduplicateTypes([...ENGLISH_12TH_ALL_CONTENT_TYPES, ...loadedTypes]));
+          } else if (is4thTo8thEnglishClass(selectedClass, subject)) {
+            setAvailableTypes(deduplicateTypes([...ENGLISH_4TH_TO_8TH_ALLOWED_TYPES, ...loadedTypes]));
+          } else {
+            const allTypes = await getAllKnownQuestionTypes(subject, false, loadedTypes);
+            setAvailableTypes(allTypes);
+          }
           if (loadedTypes.length > 0) {
             registerQuestionTypes(subject, loadedTypes).catch(() => {});
           }

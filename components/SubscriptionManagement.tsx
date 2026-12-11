@@ -253,14 +253,14 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
   };
 
   useEffect(() => {
-    loadUsers(false);
+    loadUsers(true);
   }, []);
 
   useEffect(() => {
     if (searchQuery.trim() || statusFilter !== 'ALL') {
-      setVisibleLimit(Math.max(100, users.length));
+      setVisibleLimit(Math.max(250, users.length));
     } else {
-      setVisibleLimit(100);
+      setVisibleLimit(250);
     }
   }, [searchQuery, statusFilter, users.length]);
 
@@ -334,6 +334,32 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
       return haystack.includes(q);
     });
   }, [evaluatedUsers, searchQuery, statusFilter]);
+
+  // Automatically look up in Firestore when admin types an email/phone/name not yet in local list
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 4 || filteredUsers.length > 0 || isSearchingDb) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const matched = await findUserByIdentifier(q);
+        if (!cancelled && matched?.user && !isAdminAccount(matched.user)) {
+          const foundUser = matched.user;
+          setUsers((prev) => {
+            const exists = prev.some((u) => u.id === foundUser.id);
+            if (exists) {
+              return prev.map((u) => (u.id === foundUser.id ? foundUser : u));
+            }
+            return [foundUser, ...prev];
+          });
+        }
+      } catch (_) {}
+    }, 450);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchQuery, filteredUsers.length]);
 
   const openManageModal = (targetUser: User, quickGrantPaid: boolean = false) => {
     const evalData = evaluateUserAccess(targetUser);

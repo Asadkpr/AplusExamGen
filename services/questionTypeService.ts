@@ -16,8 +16,8 @@ export const DEFAULT_PREDEFINED_TYPES: string[] = [
 ];
 
 export const DEFAULT_ENGLISH_TYPES: string[] = [
-  'MCQ', 'Short', 'Long', 'Translate', 'Translate passage to English', 'Summary', 'Paraphrase',
-  'Idioms', 'Pair of words', 'Essay', 'Paragraph', 'Passage', 'Sentences',
+  'MCQ', 'Short', 'Long', 'Translate', 'Translation', 'Translate passage to English', 'Summary', 'Paraphrase',
+  'Idioms', 'Pair of Words', 'Essay', 'Paragraph', 'Passage', 'Sentences',
   'Alternate', 'Voice', 'Punctuation', 'Letter', 'Application', 'Story', 'Dialogue'
 ];
 
@@ -224,7 +224,20 @@ const ENGLISH_COMPOSITION_ONLY_TYPES = new Set([
   'verb',
   'spelling',
   'meaning',
-  'grammar'
+  'antonym',
+  'preposition',
+  'grammar',
+  'mcqs',
+  'short-poetry',
+  'short poetry',
+  'short-drama',
+  'short drama',
+  'short-prose',
+  'short prose',
+  'short-novel',
+  'short novel',
+  'critical appreciation',
+  'critical-appreciation'
 ]);
 
 const hasUrduScript = (text: string): boolean => /[\u0600-\u06FF]/.test(text || '');
@@ -637,9 +650,18 @@ export const normalizeTypeKey = (t: string): string => {
   if (['PAIR', 'PAIRS', 'PAIR OF WORDS', 'PAIRS OF WORDS'].includes(upper)) return 'PAIR OF WORDS';
   if (['SENTENCE', 'SENTENCES'].includes(upper)) return 'SENTENCES';
   if (['PASSAGE', 'PASSAGES'].includes(upper)) return 'PASSAGE';
+  if (['SHORT-POETRY', 'SHORT POETRY', 'SHORT-POEM', 'SHORT POEM', 'SHORT-POEMS', 'SHORT POEMS', 'POETRY SHORT'].includes(upper)) return 'SHORT-POETRY';
+  if (['SHORT-DRAMA', 'SHORT DRAMA', 'SHORT-PLAY', 'SHORT PLAY', 'SHORT-PLAYS', 'SHORT PLAYS', 'DRAMA SHORT'].includes(upper)) return 'SHORT-DRAMA';
+  if (['SHORT-PROSE', 'SHORT PROSE', 'PROSE SHORT', 'PROSE-SHORT'].includes(upper)) return 'SHORT-PROSE';
+  if (['SHORT-NOVEL', 'SHORT NOVEL', 'NOVEL SHORT', 'NOVEL-SHORT'].includes(upper)) return 'SHORT-NOVEL';
+  if (['CRITICAL APPRECIATION', 'CRITICAL-APPRECIATION'].includes(upper)) return 'CRITICAL APPRECIATION';
+  if (['ALTERNATE', 'ALTERNATIVE', 'ALTERNATE QUESTION'].includes(upper)) return 'ALTERNATE';
+  if (['PUNCTUATION'].includes(upper)) return 'PUNCTUATION';
   if (['VERB', 'VERBS'].includes(upper)) return 'VERB';
   if (['SPELLING', 'SPELLINGS'].includes(upper)) return 'SPELLING';
   if (['MEANING', 'MEANINGS', 'SYNONYM', 'SYNONYMS'].includes(upper)) return 'MEANING';
+  if (['ANTONYM', 'ANTONYMS', 'OPPOSITE', 'OPPOSITES'].includes(upper)) return 'ANTONYM';
+  if (['PREPOSITION', 'PREPOSITIONS'].includes(upper)) return 'PREPOSITION';
   return upper;
 };
 
@@ -651,11 +673,34 @@ export const normalizeTypeKey = (t: string): string => {
 export const matchesQuestionType = (
   questionType: string,
   patternType: string,
-  isEnglish: boolean = false
+  isEnglish: boolean = false,
+  strictTranslateSplit: boolean = false,
+  strictMcqSubtypeSplit: boolean = false
 ): boolean => {
   const qT = (questionType || '').toUpperCase().trim().replace(/\s+/g, ' ');
   const pT = (patternType || '').toUpperCase().trim().replace(/\s+/g, ' ');
   if (!qT || !pT) return false;
+
+  if (strictMcqSubtypeSplit) {
+    const normQStrict = normalizeTypeKey(qT);
+    // In 11th English, Main Type "MCQs" encompasses Meaning / MCQ / Verb,
+    // while sub-part type "MCQ" strictly matches only MCQ / MCQs (NOT Meaning or Verb).
+    if (pT === 'MCQS') {
+      return ['MCQ', 'MEANING', 'VERB'].includes(normQStrict) || ['MCQ', 'MCQS', 'MEANING', 'VERB'].includes(qT);
+    }
+    if (pT === 'MCQ') {
+      return normQStrict === 'MCQ';
+    }
+  }
+
+  if (strictTranslateSplit) {
+    const urduTranslateAliases = ['URDUTRANSLATION', 'URDU TRANSLATION', 'TRANSLATE PASSAGE TO ENGLISH', 'TRANSLATE INTO ENGLISH'];
+    const qIsEnglishTranslation = qT === 'TRANSLATION';
+    const qIsUrduTranslate = qT === 'TRANSLATE' || urduTranslateAliases.includes(qT);
+    if (pT === 'TRANSLATION') return qIsEnglishTranslation;
+    if (pT === 'TRANSLATE' || urduTranslateAliases.includes(pT)) return qIsUrduTranslate;
+  }
+
   if (qT === pT) return true;
 
   const normQ = normalizeTypeKey(qT);
@@ -663,7 +708,7 @@ export const matchesQuestionType = (
   if (normQ && normP && normQ === normP) return true;
 
   if (isEnglish) {
-    if (normP === 'MCQ' && ['VERB', 'SPELLING', 'MEANING', 'GRAMMAR'].includes(normQ)) return true;
+    if (normP === 'MCQ' && ['VERB', 'SPELLING', 'MEANING', 'ANTONYM', 'PREPOSITION', 'GRAMMAR'].includes(normQ)) return true;
   }
   return false;
 };
@@ -774,6 +819,13 @@ export const sortSectionsByBoardSequence = (
   }
 
   const boardSections = boardPattern.sections;
+  const strictTranslateSplit =
+    isEnglishSubject &&
+    boardSections.some(bs => (bs.type || '').trim().toLowerCase() === 'translation') &&
+    boardSections.some(bs => (bs.type || '').trim().toLowerCase() === 'translate');
+  const strictMcqSubtypeSplit =
+    isEnglishSubject &&
+    boardSections.some(bs => (bs.type || '').trim().toUpperCase() === 'MCQS');
 
   const getBoardIndex = (sec: PaperPatternSection): number => {
     // 1. Direct ID or cloned board ID match preserves exact position even for duplicate types (e.g., Q2 Short, Q3 Short, Q4 Short)
@@ -784,7 +836,7 @@ export const sortSectionsByBoardSequence = (
 
     // 2. Match by section type against Board Pattern order
     const typeIdx = boardSections.findIndex(bs =>
-      matchesQuestionType(sec.type, bs.type, isEnglishSubject)
+      matchesQuestionType(sec.type, bs.type, isEnglishSubject, strictTranslateSplit, strictMcqSubtypeSplit)
     );
     if (typeIdx !== -1) return typeIdx;
 

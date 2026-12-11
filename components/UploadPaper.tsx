@@ -11,6 +11,15 @@ import {
   canonicalizeTypeForDisplay,
   deduplicateTypes
 } from '../services/questionTypeService';
+import {
+  is11thEnglishClass,
+  is12thEnglishClass,
+  is4thTo8thEnglishClass,
+  isMcqSectionType,
+  ENGLISH_11TH_ALL_CONTENT_TYPES,
+  ENGLISH_12TH_ALL_CONTENT_TYPES,
+  ENGLISH_4TH_TO_8TH_ALLOWED_TYPES
+} from '../services/punjabEnglishBoardPatterns';
 import { useBackHandler, pushBackGuard } from '../services/backNavigationService';
 import { GoogleGenAI } from "@google/genai";
 import * as XLSX from 'xlsx';
@@ -46,10 +55,12 @@ const isMathOrStatsSubject = (subject: string) => {
 };
 
 const ENGLISH_SUBTYPES = [
-  'Verb', 'Spelling', 'Meaning', 'Grammar', 
-  'Translate', 'Summary', 'Paraphrase', 'Idioms', 
-  'Letter', 'Story', 'Essay', 'Dialogue', 
-  'Passage', 'Sentences', 'Alternate', 'Voice'
+  'MCQs', 'Verb', 'Spelling', 'Meaning', 'Antonym', 'Preposition', 'Grammar', 'MCQ',
+  'SHORT', 'SHORT-Poetry', 'SHORT-Drama', 'SHORT-prose', 'SHORT-Novel',
+  'Critical Appreciation',
+  'Translate', 'Translation', 'Summary', 'Paraphrase', 'Idioms',
+  'Letter', 'Application', 'Story', 'Essay', 'Dialogue',
+  'Passage', 'Sentences', 'Alternate', 'Voice', 'Punctuation', 'Pair of Words'
 ];
 
 // Utility to detect if text contains Urdu characters
@@ -71,11 +82,12 @@ const getSubtypeColor = (type: string) => {
   if (t === 'verb') return 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20 [.light-theme_&]:bg-emerald-100 [.light-theme_&]:text-emerald-700 [.light-theme_&]:border-emerald-200';
   if (t === 'spelling') return 'bg-sky-500/10 text-sky-400 border-sky-500/20 [.light-theme_&]:bg-sky-100 [.light-theme_&]:text-sky-700 [.light-theme_&]:border-sky-200';
   if (t === 'meaning' || t === 'synonym') return 'bg-purple-500/10 text-purple-400 border-purple-500/20 [.light-theme_&]:bg-purple-100 [.light-theme_&]:text-purple-700 [.light-theme_&]:border-purple-200';
-  if (t === 'grammar') return 'bg-amber-500/10 text-amber-400 border-amber-500/20 [.light-theme_&]:bg-amber-100 [.light-theme_&]:text-amber-700 [.light-theme_&]:border-amber-200';
-  if (t === 'essay' || t === 'story' || t === 'letter' || t === 'dialogue') return 'bg-rose-500/10 text-rose-400 border-rose-500/20 [.light-theme_&]:bg-rose-100 [.light-theme_&]:text-rose-700 [.light-theme_&]:border-rose-200';
-  if (t === 'translate' || t === 'voice') return 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20 [.light-theme_&]:bg-indigo-100 [.light-theme_&]:text-indigo-700 [.light-theme_&]:border-indigo-200';
+  if (t === 'grammar' || t === 'punctuation') return 'bg-amber-500/10 text-amber-400 border-amber-500/20 [.light-theme_&]:bg-amber-100 [.light-theme_&]:text-amber-700 [.light-theme_&]:border-amber-200';
+  if (t === 'short-poetry' || t === 'short-drama') return 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20 [.light-theme_&]:bg-emerald-100 [.light-theme_&]:text-emerald-700 [.light-theme_&]:border-emerald-200';
+  if (t === 'essay' || t === 'story' || t === 'letter' || t === 'application' || t === 'dialogue') return 'bg-rose-500/10 text-rose-400 border-rose-500/20 [.light-theme_&]:bg-rose-100 [.light-theme_&]:text-rose-700 [.light-theme_&]:border-rose-200';
+  if (t === 'translate' || t === 'translation' || t === 'voice') return 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20 [.light-theme_&]:bg-indigo-100 [.light-theme_&]:text-indigo-700 [.light-theme_&]:border-indigo-200';
   if (t === 'passage' || t === 'summary' || t === 'paraphrase') return 'bg-teal-500/10 text-teal-400 border-teal-500/20 [.light-theme_&]:bg-teal-100 [.light-theme_&]:text-teal-700 [.light-theme_&]:border-teal-200';
-  if (t === 'idioms' || t === 'sentences') return 'bg-orange-500/10 text-orange-400 border-orange-500/20 [.light-theme_&]:bg-orange-100 [.light-theme_&]:text-orange-700 [.light-theme_&]:border-orange-200';
+  if (t === 'idioms' || t === 'sentences' || t === 'pair of words') return 'bg-orange-500/10 text-orange-400 border-orange-500/20 [.light-theme_&]:bg-orange-100 [.light-theme_&]:text-orange-700 [.light-theme_&]:border-orange-200';
   return 'bg-blue-500/10 text-blue-400 border-blue-500/20 [.light-theme_&]:bg-blue-100 [.light-theme_&]:text-blue-700 [.light-theme_&]:border-blue-200';
 };
 
@@ -386,7 +398,52 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
   const handleDownloadTemplate = () => {
     let rows: string[][] = [];
 
-    if (isEnglish) {
+    if (is11thEnglishClass(selectedClass, selectedSubject)) {
+       rows = [
+         ["Synonyms", "Meaning", "The word :enormous: means:", "", "Small", "Huge", "Weak", "Fast", "", "", "", "", "B", "1"],
+         ["Statements", "MCQ", "Norma found the package lying by the ___:", "", "Front door", "Kitchen", "Garden", "Garage", "", "", "", "", "A", "1"],
+         ["Verbs", "Verb", "I ___ (read) this book since morning.", "", "read", "have been reading", "had read", "was reading", "", "", "", "", "B", "1"],
+         ["Short Stories", "SHORT", "Why did Norma consider the tone and attitude of Mr. Steward offensive?", "", "", "", "", "", "", "", "", "", "", "2"],
+         ["Poems", "SHORT-Poetry", "What is the central idea of the poem 'The Rain'?", "", "", "", "", "", "", "", "", "", "", "2"],
+         ["One-Act Plays", "SHORT-Drama", "Why couldn't the girl describe the killer?", "", "", "", "", "", "", "", "", "", "", "2"],
+         ["Composition", "Letter", "Write a letter to your father requesting him to increase your monthly allowance.", "", "", "", "", "", "", "", "", "", "", "10"],
+         ["Composition", "Application", "Write an application to the Principal of your college for full fee concession.", "", "", "", "", "", "", "", "", "", "", "10"],
+         ["Composition", "Story", "Write a story on the moral: 'Union is Strength'.", "", "", "", "", "", "", "", "", "", "", "10"],
+         ["Poetry", "Paraphrase", "I hear leaves drinking rain; @ I hear rich leaves on top", "", "", "", "", "", "", "", "", "", "", "5"],
+         ["Book-I", "Punctuation", "norma put the button unit beside her on the couch", "", "", "", "", "", "", "", "", "", "", "5"],
+         ["Vocabulary", "Pair of Words", "Accept, Except", "", "", "", "", "", "", "", "", "", "", "1"],
+         ["Book-I", "Translation", "While she was stacking dishes, she turned abruptly, dried her hands, and took the package from the bottom cabinet.", "", "", "", "", "", "", "", "", "", "", "15"]
+       ];
+    } else if (is12thEnglishClass(selectedClass, selectedSubject)) {
+       rows = [
+         ["Synonyms", "Meaning", "The word :immense: means:", "", "Tiny", "Huge", "Slow", "Weak", "", "", "", "", "B", "1"],
+         ["Antonyms", "Antonym", "The opposite of :abundant: is:", "", "Plentiful", "Scarce", "Rich", "Vast", "", "", "", "", "B", "1"],
+         ["Prepositions", "Preposition", "He was absorbed ___ his studies.", "", "in", "on", "at", "with", "", "", "", "", "A", "1"],
+         ["Grammar", "Grammar", "Choose the correct sentence:", "", "He is senior than me.", "He is senior to me.", "He is senior from me.", "He is senior of me.", "", "", "", "", "B", "1"],
+         ["Prose", "SHORT-prose", "How did the earth come into existence?", "", "", "", "", "", "", "", "", "", "", "2"],
+         ["Drama", "SHORT-Drama", "What is the central conflict in the drama?", "", "", "", "", "", "", "", "", "", "", "2"],
+         ["Novel", "SHORT-Novel", "How did Mr. Chips feel on his first day at Brookfield?", "", "", "", "", "", "", "", "", "", "", "2"],
+         ["Literature", "Critical Appreciation", "Write a critical appreciation of the given literary text.", "", "", "", "", "", "", "", "", "", "", "5"],
+         ["Composition", "Essay", "My Aim in Life", "", "", "", "", "", "", "", "", "", "", "15"],
+         ["Vocabulary", "Idioms", "A bone of contention", "", "", "", "", "", "", "", "", "", "", "2"],
+         ["Composition", "Translate", "", "پاکستان ایک زرعی ملک ہے۔ اس کی زیادہ تر آبادی دیہات میں رہتی ہے۔", "", "", "", "", "", "", "", "", "", "15"],
+         ["Alternate", "Alternate", "Write a paragraph on 'Village Life'.", "", "", "", "", "", "", "", "", "", "", "15"]
+       ];
+    } else if (is4thTo8thEnglishClass(selectedClass, selectedSubject)) {
+       rows = [
+         ["Objective", "MCQ", "Choose the correct plural of 'Child':", "", "Childs", "Children", "Childrens", "Childes", "", "", "", "", "B", "1"],
+         ["Short Questions", "Short", "Why should we always speak the truth?", "", "", "", "", "", "", "", "", "", "", "2"],
+         ["Translation", "Translation", "Pakistan is our dear homeland. We love it very much.", "", "", "", "", "", "", "", "", "", "", "5"],
+         ["Poetry", "Summary", "Write the summary of the poem 'A Nation's Strength'.", "", "", "", "", "", "", "", "", "", "", "5"],
+         ["Poetry", "Paraphrase", "Twinkle, twinkle, little star, @ How I wonder what you are!", "", "", "", "", "", "", "", "", "", "", "5"],
+         ["Composition", "Application", "Write an application to your Principal for sick leave.", "", "", "", "", "", "", "", "", "", "", "5"],
+         ["Composition", "Letter", "Write a letter to your friend inviting him/her to your birthday party.", "", "", "", "", "", "", "", "", "", "", "5"],
+         ["Composition", "Story", "Write a story with the moral 'Greed is a Curse'.", "", "", "", "", "", "", "", "", "", "", "5"],
+         ["Composition", "Essay", "My Best Friend", "", "", "", "", "", "", "", "", "", "", "10"],
+         ["Composition", "Paragraph", "My School", "", "", "", "", "", "", "", "", "", "", "10"],
+         ["Composition", "Dialogue", "Write a dialogue between two friends about the importance of reading books.", "", "", "", "", "", "", "", "", "", "", "5"]
+       ];
+    } else if (isEnglish) {
        rows = [
          ["Verbs", "Verb", "I ___ (read) this book since morning.", "", "read", "have been reading", "had read", "was reading", "", "", "", "", "B", "1"],
          ["Spellings", "Spelling", "Choose correct spelling of :Received::", "", "Received", "Recieved", "Receved", "Ricieved", "", "", "", "", "A", "1"],
@@ -546,6 +603,10 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
           const upperType = cleanedTypeStr.toUpperCase();
           const lowerTypeStr = cleanedTypeStr.toLowerCase();
 
+          const is11thEnglish = is11thEnglishClass(selectedClass, selectedSubject);
+          const is12thEnglish = is12thEnglishClass(selectedClass, selectedSubject);
+          const is4thTo8thEnglish = is4thTo8thEnglishClass(selectedClass, selectedSubject);
+
           // Exact canonical aliases only — NEVER use substring `.includes()` so brand-new custom types
           // (e.g. "Comprehension Passage", "Phrasal Verbs", "Translate passage to English", "Fill in the Blanks")
           // are preserved exactly as uploaded and registered into the system!
@@ -561,13 +622,19 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
             'meanings': 'Meaning',
             'synonym': 'Meaning',
             'synonyms': 'Meaning',
+            'antonym': 'Antonym',
+            'antonyms': 'Antonym',
+            'opposite': 'Antonym',
+            'opposites': 'Antonym',
+            'preposition': 'Preposition',
+            'prepositions': 'Preposition',
             'grammar': 'Grammar',
-            'translate': 'Translate',
-            'translation': 'Translation',
-            'translate passage in urdu': 'Translate passage In urdu',
-            'translate passage to english': 'Translate passage to English',
-            'urdutranslation': 'UrduTranslation',
-            'urdu translation': 'UrduTranslation',
+            'translate': (is11thEnglish || is4thTo8thEnglish) ? 'Translation' : 'Translate',
+            'translation': is12thEnglish ? 'Translate' : 'Translation',
+            'translate passage in urdu': is4thTo8thEnglish ? 'Translation' : 'Translate passage In urdu',
+            'translate passage to english': is12thEnglish ? 'Translate' : (is4thTo8thEnglish ? 'Translation' : 'Translate passage to English'),
+            'urdutranslation': is12thEnglish ? 'Translate' : (is4thTo8thEnglish ? 'Translation' : 'UrduTranslation'),
+            'urdu translation': is12thEnglish ? 'Translate' : (is4thTo8thEnglish ? 'Translation' : 'UrduTranslation'),
             'summary': 'Summary',
             'summaries': 'Summary',
             'paraphrase': 'Paraphrase',
@@ -593,20 +660,48 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
             'sentence': 'Sentences',
             'sentences': 'Sentences',
             'alternate': 'Alternate',
+            'alternative': 'Alternate',
+            'alternate question': 'Alternate',
             'voice': 'Voice',
             'punctuation': 'Punctuation',
             'pair of words': 'Pair of Words',
-            'pairs of words': 'Pair of Words'
+            'pairs of words': 'Pair of Words',
+            'short-poetry': 'SHORT-Poetry',
+            'short poetry': 'SHORT-Poetry',
+            'short-poem': 'SHORT-Poetry',
+            'short poem': 'SHORT-Poetry',
+            'short-poems': 'SHORT-Poetry',
+            'short poems': 'SHORT-Poetry',
+            'poetry short': 'SHORT-Poetry',
+            'short-drama': 'SHORT-Drama',
+            'short drama': 'SHORT-Drama',
+            'short-play': 'SHORT-Drama',
+            'short play': 'SHORT-Drama',
+            'short-plays': 'SHORT-Drama',
+            'short plays': 'SHORT-Drama',
+            'drama short': 'SHORT-Drama',
+            'short-prose': 'SHORT-prose',
+            'short prose': 'SHORT-prose',
+            'prose short': 'SHORT-prose',
+            'prose-short': 'SHORT-prose',
+            'short-novel': 'SHORT-Novel',
+            'short novel': 'SHORT-Novel',
+            'novel short': 'SHORT-Novel',
+            'novel-short': 'SHORT-Novel',
+            'critical appreciation': 'Critical Appreciation',
+            'critical-appreciation': 'Critical Appreciation'
           };
 
-          if (
+          if ((is11thEnglish || is12thEnglish) && lowerTypeStr === 'mcqs') {
+            normalizedType = 'MCQs';
+          } else if (
             ['mcq', 'mcqs', 'm.c.q', 'm.c.qs', 'objective', 'objective type', 'multiple choice', 'multiple choice question', 'multiple choice questions', 'معروضی', 'معروضی سوالات', 'کثیر الانتخابی', 'کثیرالانتخابی'].includes(lowerTypeStr)
           ) {
-            normalizedType = 'MCQ';
+            normalizedType = is12thEnglish ? 'MCQs' : 'MCQ';
           } else if (
             ['short', 'shorts', 'sq', 'sqs', 's.q', 's.q.s', 'short q', 'short qs', 'short question', 'short questions', 'short answer', 'short answers', 'مختصر', 'مختصر سوال', 'مختصر سوالات', 'مختصر جوابات'].includes(lowerTypeStr)
           ) {
-            normalizedType = 'SHORT';
+            normalizedType = is4thTo8thEnglish ? 'Short' : 'SHORT';
           } else if (
             ['long', 'longs', 'lq', 'lqs', 'l.q', 'l.q.s', 'long q', 'long qs', 'long question', 'long questions', 'long answer', 'long answers', 'detailed', 'detailed question', 'detailed questions', 'تفصیلی', 'تفصیلی سوال', 'تفصیلی سوالات'].includes(lowerTypeStr)
           ) {
@@ -668,8 +763,8 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
             }
           }
           const isObjective =
-            type === 'MCQ' ||
-            ['Verb', 'Spelling', 'Meaning', 'Grammar'].includes(type) ||
+            isMcqSectionType(type) ||
+            ['Verb', 'Spelling', 'Meaning', 'Antonym', 'Preposition', 'Grammar'].includes(type) ||
             optionsEng.length > 0 ||
             Boolean(optionsUrdu && optionsUrdu.length > 0);
 
@@ -716,6 +811,15 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
         const existingLower = new Set(existingTypes.map(t => t.toLowerCase()));
         if (isEnglish) {
           ['verb', 'spelling', 'meaning', 'grammar'].forEach(st => existingLower.add(st));
+        }
+        if (is11thEnglishClass(selectedClass, selectedSubject)) {
+          ENGLISH_11TH_ALL_CONTENT_TYPES.forEach(st => existingLower.add(st.toLowerCase()));
+        }
+        if (is12thEnglishClass(selectedClass, selectedSubject)) {
+          ENGLISH_12TH_ALL_CONTENT_TYPES.forEach(st => existingLower.add(st.toLowerCase()));
+        }
+        if (is4thTo8thEnglishClass(selectedClass, selectedSubject)) {
+          ENGLISH_4TH_TO_8TH_ALLOWED_TYPES.forEach(st => existingLower.add(st.toLowerCase()));
         }
         const seenNew = new Set<string>();
         const freshTypes: string[] = [];

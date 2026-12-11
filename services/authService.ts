@@ -1135,7 +1135,7 @@ const writeLocalUsersBackup = (users: User[]) => {
   if (!Array.isArray(users)) return;
   try {
     localStorage.setItem('total_users_count', users.length.toString());
-    const ultraLight = users.slice(0, 250).map(u => ({
+    const ultraLight = users.slice(0, 1500).map(u => ({
       id: u.id,
       name: u.name,
       email: u.email,
@@ -1192,7 +1192,7 @@ let lastActiveUsers3MFetchTime = 0;
 
 const writeActiveUsers3MCache = (users: User[]) => {
   try {
-    const ultraLight = (users || []).slice(0, 250).map(u => ({
+    const ultraLight = (users || []).slice(0, 1500).map(u => ({
       id: u.id,
       name: u.name,
       email: u.email,
@@ -1325,7 +1325,7 @@ export const getActiveSubscriptionUsers = async (
     try {
       const snap = await Promise.race([
         getDocs(qRef),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 8000)),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 25000)),
       ]) as any;
       if (snap && snap.docs) addDocs(snap.docs);
     } catch (_) {
@@ -1431,7 +1431,7 @@ export const getAllUsers = async (forceRefresh: boolean = false): Promise<User[]
       const q = query(collection(db, "users"));
       const queryPromise = getDocs(q);
       const timeoutPromise = new Promise<never>((_, reject) => 
-        setTimeout(() => reject(new Error('Users fetch timeout/quota exceeded')), 8000)
+        setTimeout(() => reject(new Error('Users fetch timeout/quota exceeded')), 30000)
       );
       const querySnapshot = await Promise.race([queryPromise, timeoutPromise]) as any;
 
@@ -1457,7 +1457,6 @@ export const getAllUsers = async (forceRefresh: boolean = false): Promise<User[]
     const idbUsers = await getCachedUsersFromIndexedDB();
     if (idbUsers.length > 0) {
       cachedUsers = idbUsers;
-      lastUsersFetchTime = Date.now();
       cachedUserCount = idbUsers.length;
       return idbUsers;
     }
