@@ -8,15 +8,19 @@ import {
   toggleUserBlock,
   adminResetPassword,
   updateUser,
-  getAllUsers,
+  getActiveSubscriptionUsers,
+  getCachedActiveUsers3MSync,
+  loadMoreSchoolsFromDb,
+  findUserByIdentifier,
+  isQuotaExceededError,
   getCorePhoneDigits,
   INACTIVE_SCHOOL_THRESHOLD_MS,
   autoCleanupInactiveSchools,
   getEffectiveSchoolLastActiveAt,
   isSchoolActiveWithin3Months,
 } from '../services/authService';
+import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import { syncService } from '../services/syncService';
-import { getRecentPaperActivityMap } from '../services/paperService';
 import {
   ArrowLeft,
   School,
@@ -81,10 +85,15 @@ const formatDaysAgo = (ms?: number) => {
 };
 
 export const TeachersDirectory: React.FC<TeachersDirectoryProps> = ({ user, onBack }) => {
-  const [registeredUsers, setRegisteredUsers] = useState<User[]>([]);
+  const [registeredUsers, setRegisteredUsers] = useState<User[]>(() => getCachedActiveUsers3MSync());
   const [recentPaperMap, setRecentPaperMap] = useState<Record<string, number>>({});
   const [visibleLimit, setVisibleLimit] = useState<number>(250);
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState<boolean>(() => getCachedActiveUsers3MSync().length === 0);
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [hasMoreInDb, setHasMoreInDb] = useState(false);
+  const [lastDbDoc, setLastDbDoc] = useState<QueryDocumentSnapshot | null>(null);
+  const [isLoadingMoreDb, setIsLoadingMoreDb] = useState(false);
+  const [isSearchingDb, setIsSearchingDb] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<SchoolStatusFilter>('ALL');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -111,32 +120,71 @@ export const TeachersDirectory: React.FC<TeachersDirectoryProps> = ({ user, onBa
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Load ALL registered schools and recent 90-day paper activity in parallel
+  // Load ALL registered schools (Active, Paid, 3-Day Free Demo, Expired & Older) via quota-safe queries
   const loadAllSchools = async (forceRefresh: boolean = false) => {
-    setIsLoading(true);
+    if (registeredUsers.length === 0) setIsLoading(true);
     try {
-      const sinceMs = Date.now() - INACTIVE_SCHOOL_THRESHOLD_MS;
-      const [all, activityMap] = await Promise.all([
-        getAllUsers(forceRefresh),
-        getRecentPaperActivityMap(sinceMs).catch(() => ({} as Record<string, number>)),
-      ]);
-      const cleanAll = all.filter(
+      const {
+        users: activeSchools,
+        activityMap,
+        quotaExceeded: isQuota,
+        hasMore,
+        lastDoc,
+      } = await getActiveSubscriptionUsers(forceRefresh);
+      const cleanSchools = (activeSchools || []).filter(
         (u: User) => u && u.email !== 'admin' && u.email !== 'admin@aplusexamgen.com' && u.id !== 'local-admin'
       );
 
-      // Keep ONLY active schools so the page opens instantly and displays exclusively active schools
-      const now = Date.now();
-      const activeSchools = cleanAll.filter(u => isSchoolActiveWithin3Months(u, activityMap || {}, now));
-
-      setRegisteredUsers(activeSchools);
-      setRecentPaperMap(activityMap || {});
+      setQuotaExceeded(Boolean(isQuota));
+      setHasMoreInDb(Boolean(hasMore));
+      setLastDbDoc(lastDoc || null);
+      if (!isQuota || cleanSchools.length >= registeredUsers.length) {
+        setRegisteredUsers(cleanSchools);
+        if (!isQuota && cleanSchools.length > 0) {
+          setTotalUsersCount(cleanSchools.length);
+          syncService.setExactSchoolCount(cleanSchools.length);
+        }
+      }
+      if (activityMap && Object.keys(activityMap).length > 0) {
+        setRecentPaperMap(activityMap);
+      }
       setSelectedIds(new Set());
-      setTotalUsersCount(activeSchools.length);
-      syncService.setExactSchoolCount(activeSchools.length);
     } catch (e) {
-      console.error('Failed to load all schools:', e);
+      console.error('Failed to load schools:', e);
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleLoadMoreSchoolsFromDb = async () => {
+    if (isLoadingMoreDb || !hasMoreInDb) return;
+    setIsLoadingMoreDb(true);
+    try {
+      const page = await loadMoreSchoolsFromDb(lastDbDoc, 250);
+      if (page.quotaExceeded) {
+        setQuotaExceeded(true);
+        showToast('error', 'Firebase daily read quota exceeded. Please try again after quota resets.');
+        return;
+      }
+      const incoming = (page.users || []).filter(
+        (u: User) => u && u.email !== 'admin' && u.email !== 'admin@aplusexamgen.com' && u.id !== 'local-admin'
+      );
+      if (incoming.length > 0) {
+        setRegisteredUsers((prev) => {
+          const map = new Map<string, User>();
+          prev.forEach((u) => map.set(u.id, u));
+          incoming.forEach((u) => {
+            if (!map.has(u.id)) map.set(u.id, u);
+          });
+          return Array.from(map.values());
+        });
+      }
+      setLastDbDoc(page.lastDoc);
+      setHasMoreInDb(page.hasMore);
+    } catch (_) {
+      showToast('error', 'Could not load more schools from database.');
+    } finally {
+      setIsLoadingMoreDb(false);
     }
   };
 
@@ -146,6 +194,43 @@ export const TeachersDirectory: React.FC<TeachersDirectoryProps> = ({ user, onBa
 
   const handleRefresh = async () => {
     await loadAllSchools(true);
+  };
+
+  const handleDirectDbSearch = async () => {
+    const q = searchTerm.trim();
+    if (!q) return;
+    setIsSearchingDb(true);
+    try {
+      const matched = await findUserByIdentifier(q, { throwOnQuota: true });
+      if (
+        matched?.user &&
+        matched.user.email !== 'admin' &&
+        matched.user.email !== 'admin@aplusexamgen.com' &&
+        matched.user.id !== 'local-admin'
+      ) {
+        const foundUser = matched.user;
+        setRegisteredUsers((prev) => {
+          const exists = prev.some((u) => u.id === foundUser.id);
+          return exists ? prev.map((u) => (u.id === foundUser.id ? foundUser : u)) : [foundUser, ...prev];
+        });
+        setStatusFilter('ALL');
+        showToast('success', `Found school: ${foundUser.instituteProfile?.instituteName || foundUser.name}`);
+      } else {
+        showToast('error', `No school found matching "${q}". Try exact email or mobile number.`);
+      }
+    } catch (err: any) {
+      if (isQuotaExceededError(err)) {
+        setQuotaExceeded(true);
+        showToast(
+          'error',
+          'Firebase daily read quota is currently exceeded (429). Upgrade to Blaze or wait for daily reset, then click Find in DB again.'
+        );
+      } else {
+        showToast('error', 'Database lookup failed. Please try again.');
+      }
+    } finally {
+      setIsSearchingDb(false);
+    }
   };
 
   const matchUser = (u: User, term: string) => {
@@ -439,12 +524,18 @@ export const TeachersDirectory: React.FC<TeachersDirectoryProps> = ({ user, onBa
     if (!editingUser) return;
     setIsActionLoading(true);
     try {
-      await updateUser(editingUser);
-      setRegisteredUsers((prev) => prev.map((u) => (u.id === editingUser.id ? editingUser : u)));
-      showToast('success', 'School profile updated.');
+      const normalizedUser: User = {
+        ...editingUser,
+        name: (editingUser.name || '').trim(),
+        email: (editingUser.email || '').trim(),
+        mobile: (editingUser.mobile || '').trim(),
+      };
+      await updateUser(normalizedUser);
+      setRegisteredUsers((prev) => prev.map((u) => (u.id === normalizedUser.id ? normalizedUser : u)));
+      showToast('success', 'School profile saved to database.');
       setEditingUser(null);
-    } catch (e) {
-      showToast('error', 'Failed to update profile.');
+    } catch (e: any) {
+      showToast('error', e?.message || 'Failed to save changes to database.');
     }
     setIsActionLoading(false);
   };
@@ -485,26 +576,69 @@ export const TeachersDirectory: React.FC<TeachersDirectoryProps> = ({ user, onBa
           </div>
         )}
 
+        {quotaExceeded && (
+          <div className="px-4 py-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle size={18} className="text-amber-600 shrink-0 mt-0.5" />
+              <div className="text-xs leading-relaxed">
+                <p className="font-bold text-amber-900">
+                  Firebase Daily Quota Exceeded — Only Cached Schools Shown
+                </p>
+                <p className="text-amber-800 mt-0.5">
+                  Your Firestore project (<strong>aplus-examgen</strong>) has reached its daily free read quota, so the database is temporarily returning <code>Quota exceeded</code>. Remaining Active Schools (3M), Paid Active, and 3-Day Free Demo accounts will load automatically once the quota resets (midnight Pacific) or after upgrading to the Firebase Blaze plan.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleRefresh}
+              disabled={isLoading}
+              className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors"
+            >
+              <RefreshCw size={13} className={isLoading ? 'animate-spin' : ''} />
+              Retry Now
+            </button>
+          </div>
+        )}
+
         {/* Top Filter, Search & Counters Bar */}
         <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1">
-              <div className="relative flex-1 max-w-md">
-                <input
-                  type="text"
-                  placeholder="Search schools by name, email, phone or institute..."
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-300 text-[#0F172A] pl-10 pr-9 py-2.5 rounded-xl focus:bg-white focus:border-[#C29B61] focus:ring-2 focus:ring-[#C29B61]/20 outline-none transition-all text-sm"
-                />
-                <Search className="absolute left-3 top-3 text-slate-400" size={18} />
-                {searchTerm && (
+              <div className="flex items-center gap-2 flex-1 max-w-lg">
+                <div className="relative flex-1">
+                  <input
+                    type="text"
+                    placeholder="Search schools by name, email, phone or institute..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && searchTerm.trim().length >= 3 && filteredEntries.length === 0) {
+                        handleDirectDbSearch();
+                      }
+                    }}
+                    className="w-full bg-slate-50 border border-slate-300 text-[#0F172A] pl-10 pr-9 py-2.5 rounded-xl focus:bg-white focus:border-[#C29B61] focus:ring-2 focus:ring-[#C29B61]/20 outline-none transition-all text-sm"
+                  />
+                  <Search className="absolute left-3 top-3 text-slate-400" size={18} />
+                  {searchTerm && (
+                    <button
+                      onClick={() => setSearchTerm('')}
+                      className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700 transition-colors p-0.5 rounded-full hover:bg-slate-200"
+                      title="Clear search"
+                    >
+                      <X size={16} />
+                    </button>
+                  )}
+                </div>
+                {searchTerm.trim().length >= 3 && (
                   <button
-                    onClick={() => setSearchTerm('')}
-                    className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700 transition-colors p-0.5 rounded-full hover:bg-slate-200"
-                    title="Clear search"
+                    type="button"
+                    onClick={handleDirectDbSearch}
+                    disabled={isSearchingDb}
+                    className="px-3 py-2.5 rounded-xl bg-[#FBF9F5] hover:bg-[#F3ECE0] border border-[#E2D9C8] text-xs font-bold text-[#9E763B] whitespace-nowrap cursor-pointer disabled:opacity-60"
+                    title="Search directly in Firestore by email, phone, or school name"
                   >
-                    <X size={16} />
+                    {isSearchingDb ? 'Finding...' : 'Find in DB'}
                   </button>
                 )}
               </div>
@@ -850,6 +984,19 @@ export const TeachersDirectory: React.FC<TeachersDirectoryProps> = ({ user, onBa
                       })}
                     </tbody>
                   </table>
+                  {hasMoreInDb && (
+                    <div className="p-4 border-t border-slate-200 bg-slate-50/70 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={handleLoadMoreSchoolsFromDb}
+                        disabled={isLoadingMoreDb}
+                        className="px-4 py-2 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw size={13} className={isLoadingMoreDb ? 'animate-spin' : ''} />
+                        <span>{isLoadingMoreDb ? 'Loading More Schools...' : 'Load More Schools from Database'}</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -938,7 +1085,14 @@ export const TeachersDirectory: React.FC<TeachersDirectoryProps> = ({ user, onBa
                     setEditingUser({
                       ...editingUser,
                       instituteProfile: {
-                        ...editingUser.instituteProfile!,
+                        instituteType: 'School',
+                        address: '',
+                        city: '',
+                        contactNumber: editingUser.mobile || '',
+                        showLogoOnPapers: true,
+                        showContactOnPapers: true,
+                        saveAsDefault: true,
+                        ...(editingUser.instituteProfile || {}),
                         instituteName: e.target.value,
                       },
                     })
@@ -951,7 +1105,14 @@ export const TeachersDirectory: React.FC<TeachersDirectoryProps> = ({ user, onBa
                     setEditingUser({
                       ...editingUser,
                       instituteProfile: {
-                        ...editingUser.instituteProfile!,
+                        instituteName: '',
+                        instituteType: 'School',
+                        address: '',
+                        contactNumber: editingUser.mobile || '',
+                        showLogoOnPapers: true,
+                        showContactOnPapers: true,
+                        saveAsDefault: true,
+                        ...(editingUser.instituteProfile || {}),
                         city: e.target.value,
                       },
                     })

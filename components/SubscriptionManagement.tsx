@@ -4,7 +4,10 @@ import {
   getActiveSubscriptionUsers,
   getCachedActiveUsers3MSync,
   findUserByIdentifier,
+  loadMoreSchoolsFromDb,
+  isQuotaExceededError,
 } from '../services/authService';
+import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import {
   evaluateUserAccess,
   updateUserSubscription,
@@ -146,6 +149,10 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
   const [visibleLimit, setVisibleLimit] = useState<number>(100);
   const [isLoading, setIsLoading] = useState<boolean>(() => getCachedActiveUsers3MSync().length === 0);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [hasMoreInDb, setHasMoreInDb] = useState(false);
+  const [lastDbDoc, setLastDbDoc] = useState<QueryDocumentSnapshot | null>(null);
+  const [isLoadingMoreDb, setIsLoadingMoreDb] = useState(false);
   const [isGrantingBulkTrial, setIsGrantingBulkTrial] = useState(false);
   const [isSearchingDb, setIsSearchingDb] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -180,20 +187,64 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
 
     try {
       await syncTrialRolloutAnchor();
-      const { users: activeList, activityMap: recentMap } = await getActiveSubscriptionUsers(forceRefresh);
+      const {
+        users: activeList,
+        activityMap: recentMap,
+        quotaExceeded: isQuota,
+        hasMore,
+        lastDoc,
+      } = await getActiveSubscriptionUsers(forceRefresh);
       const nonAdminUsers = (activeList || []).filter((u) => u && !isAdminAccount(u));
-      if (nonAdminUsers.length > 0 || forceRefresh) {
+      setQuotaExceeded(Boolean(isQuota));
+      setHasMoreInDb(Boolean(hasMore));
+      setLastDbDoc(lastDoc || null);
+      if (!isQuota) {
+        if (nonAdminUsers.length > 0 || forceRefresh) {
+          setUsers(nonAdminUsers);
+        }
+      } else if (nonAdminUsers.length > users.length) {
         setUsers(nonAdminUsers);
       }
       if (recentMap && Object.keys(recentMap).length > 0) {
         setActivityMap(recentMap);
       }
     } catch (err) {
-      console.error('Failed to load active schools for Paid Users Setup:', err);
-      showToast('error', 'Could not sync latest active schools. Showing cached data.');
+      console.error('Failed to load schools for Paid Users Setup:', err);
+      showToast('error', 'Could not sync latest schools. Showing cached data.');
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
+    }
+  };
+
+  const handleLoadMoreFromDb = async () => {
+    if (isLoadingMoreDb || !hasMoreInDb) return;
+    setIsLoadingMoreDb(true);
+    try {
+      const page = await loadMoreSchoolsFromDb(lastDbDoc, 250);
+      if (page.quotaExceeded) {
+        setQuotaExceeded(true);
+        showToast('error', 'Firebase daily read quota exceeded. Please try again after quota resets.');
+        return;
+      }
+      const incoming = (page.users || []).filter((u) => u && !isAdminAccount(u));
+      if (incoming.length > 0) {
+        setUsers((prev) => {
+          const map = new Map<string, User>();
+          prev.forEach((u) => map.set(u.id, u));
+          incoming.forEach((u) => {
+            if (!map.has(u.id)) map.set(u.id, u);
+          });
+          return Array.from(map.values());
+        });
+        setVisibleLimit((prev) => prev + incoming.length);
+      }
+      setLastDbDoc(page.lastDoc);
+      setHasMoreInDb(page.hasMore);
+    } catch (_) {
+      showToast('error', 'Could not load more schools from database.');
+    } finally {
+      setIsLoadingMoreDb(false);
     }
   };
 
@@ -230,7 +281,7 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
     if (!q) return;
     setIsSearchingDb(true);
     try {
-      const matched = await findUserByIdentifier(q);
+      const matched = await findUserByIdentifier(q, { throwOnQuota: true });
       if (matched?.user && !isAdminAccount(matched.user)) {
         const foundUser = matched.user;
         setUsers((prev) => {
@@ -245,15 +296,23 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
       } else {
         showToast('error', `No account found matching "${q}". Try exact email or mobile number.`);
       }
-    } catch (_) {
-      showToast('error', 'Database lookup failed. Please try again.');
+    } catch (err: any) {
+      if (isQuotaExceededError(err)) {
+        setQuotaExceeded(true);
+        showToast(
+          'error',
+          'Firebase daily read quota is currently exceeded (429). Upgrade to Blaze or wait for daily reset, then click Find in DB again.'
+        );
+      } else {
+        showToast('error', 'Database lookup failed. Please try again.');
+      }
     } finally {
       setIsSearchingDb(false);
     }
   };
 
   useEffect(() => {
-    loadUsers(true);
+    loadUsers(false);
   }, []);
 
   useEffect(() => {
@@ -774,6 +833,31 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
           </section>
         )}
 
+        {quotaExceeded && (
+          <section className="px-4 py-3.5 rounded-2xl border border-amber-300 bg-amber-50 text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle size={18} className="text-amber-600 shrink-0 mt-0.5" />
+              <div className="text-xs leading-relaxed">
+                <p className="font-bold text-amber-900">
+                  Firebase Daily Read Quota Exceeded — Showing Cached Schools Only
+                </p>
+                <p className="text-amber-800 mt-0.5">
+                  Firestore project <strong>aplus-examgen</strong> is currently returning <code>Quota exceeded</code>. Once the free daily quota resets (midnight Pacific) or the project is upgraded to Blaze in Firebase Console, click Retry to fetch all Active Schools (3M), Paid Active, and 3-Day Free Demo accounts.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => loadUsers(true)}
+              disabled={isRefreshing}
+              className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw size={13} className={isRefreshing ? 'animate-spin' : ''} />
+              <span>{isRefreshing ? 'Retrying...' : 'Retry Sync'}</span>
+            </button>
+          </section>
+        )}
+
         {/* Summary KPI Cards */}
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
           <div className="bg-white rounded-2xl p-2 border border-[#ECEAE4] shadow-[0_2px_10px_rgba(15,23,42,0.03)]">
@@ -831,13 +915,13 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
         <section className="bg-white border border-[#ECEAE4] rounded-2xl p-4 shadow-[0_2px_12px_rgba(15,23,42,0.04)] space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#F1F5F9]">
             <div className="text-xs font-bold text-[#0F172A] flex items-center gap-2">
-              <span>Active Schools (Last 3 Months) &amp; Paid Users</span>
+              <span>All Registered, Active, Paid &amp; Expired Schools</span>
               <span className="px-2 py-0.5 rounded-md bg-[#FBF6EE] border border-[#E6D5B8] text-[#9E763B] text-[11px] font-extrabold tabular-nums">
-                {stats.total} shown
+                {stats.total} loaded
               </span>
             </div>
             <span className="text-[11px] text-[#64748B]">
-              Sorted by most recently active · Inactive 3M+ accounts hidden automatically
+              Includes Active, Paid, 3-Day Free Demo &amp; Expired/Trial-Ended accounts for quick Paid Access activation
             </span>
           </div>
 
@@ -876,10 +960,10 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
             <div className="flex flex-wrap items-center gap-1.5 bg-[#F4F6F9] p-1 rounded-xl border border-[#E2E8F0]">
               {(
                 [
-                  { id: 'ALL', label: `Active (${stats.total})` },
+                  { id: 'ALL', label: `All (${stats.total})` },
                   { id: 'PAID', label: `Paid (${stats.paidActive})` },
                   { id: 'TRIAL', label: `Free Demo (${stats.trialActive})` },
-                  { id: 'EXPIRED_LOCKED', label: `Expired / Locked (${stats.expiredOrLocked})` },
+                  { id: 'EXPIRED_LOCKED', label: `Expired / Trial Ended (${stats.expiredOrLocked})` },
                 ] as { id: StatusFilter; label: string }[]
               ).map((tab) => (
                 <button
@@ -1103,15 +1187,28 @@ export const SubscriptionManagement: React.FC<SubscriptionManagementProps> = ({ 
                 </tbody>
               </table>
 
-              {filteredUsers.length > visibleLimit && (
-                <div className="pt-4 pb-2 flex items-center justify-center">
-                  <button
-                    type="button"
-                    onClick={() => setVisibleLimit((prev) => prev + 150)}
-                    className="px-4 py-2 rounded-xl bg-[#FBF9F5] hover:bg-[#F3ECE0] border border-[#E2D9C8] text-xs font-bold text-[#9E763B] transition-colors cursor-pointer"
-                  >
-                    Load More Schools ({filteredUsers.length - visibleLimit} remaining)
-                  </button>
+              {(filteredUsers.length > visibleLimit || hasMoreInDb) && (
+                <div className="pt-4 pb-2 flex flex-wrap items-center justify-center gap-2.5">
+                  {filteredUsers.length > visibleLimit && (
+                    <button
+                      type="button"
+                      onClick={() => setVisibleLimit((prev) => prev + 150)}
+                      className="px-4 py-2 rounded-xl bg-[#FBF9F5] hover:bg-[#F3ECE0] border border-[#E2D9C8] text-xs font-bold text-[#9E763B] transition-colors cursor-pointer"
+                    >
+                      Show More Loaded ({filteredUsers.length - visibleLimit} remaining)
+                    </button>
+                  )}
+                  {hasMoreInDb && (
+                    <button
+                      type="button"
+                      onClick={handleLoadMoreFromDb}
+                      disabled={isLoadingMoreDb}
+                      className="px-4 py-2 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw size={13} className={isLoadingMoreDb ? 'animate-spin' : ''} />
+                      <span>{isLoadingMoreDb ? 'Fetching More Schools...' : 'Load More Schools from Database'}</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>

@@ -13,6 +13,7 @@ export const CARD_COLORS = [
 ];
 
 export const APP_NAME = "APLUS ExamGen";
+export const ADMIN_INSTITUTE_NAME = "APLUS EXAMGEN (www.aplusexamgen.com)";
 export const APP_TAGLINE = "Smart Paper Generation for Smart Teachers";
 export const COPYRIGHT_TEXT = "© 2026 APLUS ExamGen";
 

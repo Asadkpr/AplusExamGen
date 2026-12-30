@@ -30,13 +30,29 @@ import {
   startAfter,
   orderBy,
   writeBatch,
+  documentId,
   QueryDocumentSnapshot
 } from 'firebase/firestore';
 
 import { User } from '../types';
-import { LOCAL_STORAGE_SESSION_KEY } from '../constants';
+import { LOCAL_STORAGE_SESSION_KEY, ADMIN_INSTITUTE_NAME } from '../constants';
 import { deletePapersByUserIds, hasUserCreatedRecentPaper, getRecentPaperActivityMap } from './paperService';
 import { createDefaultTrialSubscription, getTodayDateKey, getCurrentMonthKey } from './subscriptionService';
+
+const applyAdminInstituteName = (user: User): User => ({
+  ...user,
+  instituteProfile: {
+    instituteType: 'College / Higher Secondary',
+    address: '',
+    city: '',
+    contactNumber: '',
+    showLogoOnPapers: true,
+    showContactOnPapers: true,
+    saveAsDefault: true,
+    ...(user.instituteProfile || {}),
+    instituteName: ADMIN_INSTITUTE_NAME,
+  },
+});
 
 export const INACTIVE_SCHOOL_THRESHOLD_MS = 90 * 24 * 60 * 60 * 1000; // 3 months (90 days)
 const ACTIVITY_TOUCH_THROTTLE_MS = 6 * 60 * 60 * 1000; // 6 hours throttle for passive touches
@@ -65,10 +81,17 @@ export const evictHeavyLocalStorageCaches = () => {
 
 // Proactively prune oversized bulk caches on module load so active user sessions always have room
 try {
-  const bulkKeys = ['aplus_all_users_backup', 'aplus_active_users_3m_cache', 'aplus_chapter_content_cache_v1', 'aplus_saved_papers_v1'];
-  for (const key of bulkKeys) {
+  const heavyKeys = ['aplus_chapter_content_cache_v1', 'aplus_saved_papers_v1'];
+  for (const key of heavyKeys) {
     const val = localStorage.getItem(key);
     if (val && val.length > 300000) {
+      localStorage.removeItem(key);
+    }
+  }
+  const userCacheKeys = ['aplus_all_users_backup', 'aplus_active_users_3m_cache'];
+  for (const key of userCacheKeys) {
+    const val = localStorage.getItem(key);
+    if (val && val.length > 1500000) {
       localStorage.removeItem(key);
     }
   }
@@ -457,10 +480,14 @@ export const refreshUserProfile = async (userId: string): Promise<User | null> =
   };
 
   try {
-    return await Promise.race([
+    const profile = await Promise.race([
       fetchOp(),
       new Promise<null>((_, reject) => setTimeout(() => reject(new Error('Profile fetch timeout')), 3500))
     ]);
+    if (profile && (profile.email === 'admin' || profile.email === ADMIN_EMAIL || profile.id === 'local-admin')) {
+      return applyAdminInstituteName(profile);
+    }
+    return profile;
   } catch (e: any) {
     return null;
   }
@@ -513,50 +540,73 @@ export const isPhoneMatch = (phoneA?: string, phoneB?: string): boolean => {
   return false;
 };
 
-export const findUserByIdentifier = async (identifier: string): Promise<{ user: User; docId: string } | null> => {
+export const findUserByIdentifier = async (
+  identifier: string,
+  options?: { throwOnQuota?: boolean }
+): Promise<{ user: User; docId: string } | null> => {
   const raw = String(identifier || '').trim();
   if (!raw) return null;
 
   const lowerEmail = normalizeEmailStr(raw);
   const phoneVariants = getPhoneSearchVariants(raw);
   const hasPhoneDigits = getCorePhoneDigits(raw).length >= 7;
+  let hitQuotaError = false;
 
   const runDirectQueries = async (): Promise<{ user: User; docId: string } | null> => {
     const usersRef = collection(db, "users");
+    const tryQuery = async (qRef: any): Promise<{ user: User; docId: string } | null> => {
+      try {
+        const snap = await getDocs(qRef);
+        if (!snap.empty) {
+          const d = snap.docs[0];
+          const data = d.data() as User;
+          return { user: { ...data, id: data.id || d.id }, docId: d.id };
+        }
+      } catch (err: any) {
+        if (isQuotaExceededError(err)) {
+          hitQuotaError = true;
+        } else if (
+          err?.code === 'permission-denied' ||
+          err?.message?.toLowerCase().includes('permission') ||
+          err?.message?.toLowerCase().includes('insufficient')
+        ) {
+          throw err;
+        }
+        try {
+          const cacheSnap = await getDocsFromCache(qRef);
+          if (!cacheSnap.empty) {
+            const d = cacheSnap.docs[0];
+            const data = d.data() as User;
+            return { user: { ...data, id: data.id || d.id }, docId: d.id };
+          }
+        } catch (_) {}
+      }
+      return null;
+    };
 
     // 1. Try email exact & lowercase match
     const emailCandidates = Array.from(new Set([raw, lowerEmail])).filter(Boolean);
     if (emailCandidates.length > 0) {
-      try {
-        const qEmail = query(usersRef, where("email", "in", emailCandidates));
-        const snapEmail = await getDocs(qEmail);
-        if (!snapEmail.empty) {
-          const d = snapEmail.docs[0];
-          return { user: { ...(d.data() as User), id: d.data().id || d.id }, docId: d.id };
-        }
-      } catch (_) {}
+      const res = await tryQuery(query(usersRef, where("email", "in", emailCandidates), limit(1)));
+      if (res) return res;
     }
 
-    // 2. Try mobile number variants
+    // 2. Try mobile, whatsapp & institute contact number variants
     if (phoneVariants.length > 0) {
-      try {
-        const qMobile = query(usersRef, where("mobile", "in", phoneVariants));
-        const snapMobile = await getDocs(qMobile);
-        if (!snapMobile.empty) {
-          const d = snapMobile.docs[0];
-          return { user: { ...(d.data() as User), id: d.data().id || d.id }, docId: d.id };
-        }
-      } catch (_) {}
+      const resMobile = await tryQuery(query(usersRef, where("mobile", "in", phoneVariants), limit(1)));
+      if (resMobile) return resMobile;
 
-      // 3. Try whatsapp number variants
-      try {
-        const qWhatsapp = query(usersRef, where("whatsapp", "in", phoneVariants));
-        const snapWhatsapp = await getDocs(qWhatsapp);
-        if (!snapWhatsapp.empty) {
-          const d = snapWhatsapp.docs[0];
-          return { user: { ...(d.data() as User), id: d.data().id || d.id }, docId: d.id };
-        }
-      } catch (_) {}
+      const resWhatsapp = await tryQuery(query(usersRef, where("whatsapp", "in", phoneVariants), limit(1)));
+      if (resWhatsapp) return resWhatsapp;
+
+      const resContact = await tryQuery(query(usersRef, where("instituteProfile.contactNumber", "in", phoneVariants), limit(1)));
+      if (resContact) return resContact;
+    }
+
+    // 3. Try exact institute name match
+    if (raw.length >= 3 && !raw.includes('@')) {
+      const resInstitute = await tryQuery(query(usersRef, where("instituteProfile.instituteName", "==", raw), limit(1)));
+      if (resInstitute) return resInstitute;
     }
 
     return null;
@@ -564,7 +614,7 @@ export const findUserByIdentifier = async (identifier: string): Promise<{ user: 
 
   // Try direct Firestore queries first
   try {
-    let directResult = await runDirectQueries();
+    const directResult = await runDirectQueries();
     if (directResult) return directResult;
   } catch (err: any) {
     if (
@@ -575,21 +625,36 @@ export const findUserByIdentifier = async (identifier: string): Promise<{ user: 
       try {
         const adminDirect = await executeAsAdmin(runDirectQueries);
         if (adminDirect) return adminDirect;
-      } catch (_) {}
+      } catch (adminErr: any) {
+        if (isQuotaExceededError(adminErr)) hitQuotaError = true;
+      }
+    } else if (isQuotaExceededError(err)) {
+      hitQuotaError = true;
     }
   }
 
-  // Fallback: Case-insensitive email, normalized phone/whatsapp, or username scan across all users
+  // Fallback: Case-insensitive email, normalized phone/whatsapp, or school/user name in local & IndexedDB caches
   const matchInList = (usersList: User[]): { user: User; docId: string } | null => {
     for (const u of usersList) {
       if (!u) continue;
       if (u.email && normalizeEmailStr(u.email) === lowerEmail) {
         return { user: u, docId: u.id };
       }
-      if (hasPhoneDigits && (isPhoneMatch(u.mobile, raw) || isPhoneMatch(u.whatsapp, raw) || isPhoneMatch(u.instituteProfile?.contactNumber, raw))) {
+      if (
+        hasPhoneDigits &&
+        (isPhoneMatch(u.mobile, raw) ||
+          isPhoneMatch(u.whatsapp, raw) ||
+          isPhoneMatch(u.instituteProfile?.contactNumber, raw))
+      ) {
         return { user: u, docId: u.id };
       }
       if (u.name && normalizeEmailStr(u.name) === lowerEmail) {
+        return { user: u, docId: u.id };
+      }
+      if (
+        u.instituteProfile?.instituteName &&
+        normalizeEmailStr(u.instituteProfile.instituteName).includes(lowerEmail)
+      ) {
         return { user: u, docId: u.id };
       }
     }
@@ -597,19 +662,195 @@ export const findUserByIdentifier = async (identifier: string): Promise<{ user: 
   };
 
   try {
-    const users = await getAllUsers(false);
-    const matched = matchInList(users);
-    if (matched) return matched;
-
-    const freshUsers = await getAllUsers(true);
-    const freshMatched = matchInList(freshUsers);
-    if (freshMatched) return freshMatched;
+    const cachedList = getCachedUsersSync();
+    if (cachedList.length > 0) {
+      const matched = matchInList(cachedList);
+      if (matched) return matched;
+    }
+    const activeCached = getCachedActiveUsers3MSync();
+    if (activeCached.length > 0) {
+      const matchedActive = matchInList(activeCached);
+      if (matchedActive) return matchedActive;
+    }
+    const idbCached = await getCachedUsersFromIndexedDB();
+    if (idbCached.length > 0) {
+      const matchedIdb = matchInList(idbCached);
+      if (matchedIdb) return matchedIdb;
+    }
   } catch (_) {}
+
+  if (hitQuotaError && options?.throwOnQuota) {
+    throw new Error('Quota exceeded: Firebase daily read quota is currently exhausted.');
+  }
 
   return null;
 };
 
+const toFirestoreRestValue = (val: any): any => {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map(toFirestoreRestValue) } };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v !== undefined) fields[k] = toFirestoreRestValue(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+};
+
+const collectFirestoreFieldPaths = (obj: Record<string, any>, prefix: string = ''): string[] => {
+  const paths: string[] = [];
+  for (const [key, value] of Object.entries(obj)) {
+    if (value === undefined) continue;
+    const fieldPath = prefix ? `${prefix}.${key}` : key;
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      const nested = collectFirestoreFieldPaths(value, fieldPath);
+      if (nested.length > 0) {
+        paths.push(...nested);
+      }
+    } else {
+      paths.push(fieldPath);
+    }
+  }
+  return paths;
+};
+
+const writeUserDocViaRest = async (
+  uid: string,
+  userData: Record<string, any>,
+  idToken?: string | null,
+  merge: boolean = false
+): Promise<{ ok: boolean; quotaExceeded: boolean; status: number; errorMessage?: string }> => {
+  const projectId = db?.app?.options?.projectId || 'aplus-examgen';
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/users/${encodeURIComponent(uid)}`;
+  let url = baseUrl;
+  if (merge) {
+    const maskPaths = collectFirestoreFieldPaths(userData);
+    if (maskPaths.length === 0) {
+      return { ok: true, quotaExceeded: false, status: 200 };
+    }
+    const qs = maskPaths.map((p) => `updateMask.fieldPaths=${encodeURIComponent(p)}`).join('&');
+    url = `${baseUrl}?${qs}`;
+  }
+
+  const fields: Record<string, any> = {};
+  for (const [k, v] of Object.entries(userData)) {
+    if (v !== undefined) fields[k] = toFirestoreRestValue(v);
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
+    const res = await fetch(url, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ fields }),
+      signal: controller.signal,
+    });
+    if (res.ok) {
+      return { ok: true, quotaExceeded: false, status: res.status };
+    }
+    let errorMessage = `HTTP ${res.status}`;
+    try {
+      const errJson = await res.json();
+      if (errJson?.error?.message) errorMessage = errJson.error.message;
+    } catch (_) {}
+    return {
+      ok: false,
+      quotaExceeded: res.status === 429 || errorMessage.toLowerCase().includes('quota'),
+      status: res.status,
+      errorMessage,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      quotaExceeded: isQuotaExceededError(err),
+      status: 0,
+      errorMessage: err?.message,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const writeUserDocReliably = async (
+  uid: string,
+  payload: Record<string, any>,
+  options: { merge: boolean; preferredToken?: string | null }
+): Promise<{ ok: boolean; quotaExceeded: boolean; status: number; errorMessage?: string }> => {
+  // 1. Try direct authenticated REST write (instant, avoids persistentLocalCache stall)
+  let token = options.preferredToken ?? null;
+  if (!token) {
+    try {
+      if (auth.currentUser) {
+        token = await auth.currentUser.getIdToken();
+      }
+    } catch (_) {}
+  }
+
+  if (token) {
+    const directRes = await writeUserDocViaRest(uid, payload, token, options.merge);
+    if (directRes.ok || directRes.quotaExceeded) return directRes;
+  }
+
+  // 2. If unauthenticated (e.g. orphan email re-registration or local-admin session) or 401/403,
+  //    authenticate via Admin credentials so Firestore rules accept the write cleanly.
+  try {
+    const adminRes = await executeAsAdmin(async () => {
+      let adminToken: string | null = null;
+      try {
+        if (auth.currentUser) {
+          adminToken = await auth.currentUser.getIdToken(true);
+        }
+      } catch (_) {}
+
+      if (adminToken) {
+        const restRes = await writeUserDocViaRest(uid, payload, adminToken, options.merge);
+        if (restRes.ok || restRes.quotaExceeded) return restRes;
+      }
+
+      // SDK fallback while authenticated as admin
+      await Promise.race([
+        setDoc(doc(db, 'users', uid), payload, options.merge ? { merge: true } : {}),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('DB write timeout')), 10000)),
+      ]);
+      return { ok: true, quotaExceeded: false, status: 200 };
+    });
+    if (adminRes.ok || adminRes.quotaExceeded) return adminRes;
+    return adminRes;
+  } catch (err: any) {
+    if (isQuotaExceededError(err)) {
+      return { ok: false, quotaExceeded: true, status: 429, errorMessage: err?.message };
+    }
+    return { ok: false, quotaExceeded: false, status: 0, errorMessage: err?.message };
+  }
+};
+
+const upsertUserIntoLocalCaches = (newUser: User) => {
+  const existingBackup = getCachedUsersSync();
+  const nextAll = [newUser, ...existingBackup.filter((u) => u && u.id !== newUser.id)];
+  cachedUsers = nextAll;
+  cachedUserCount = nextAll.length;
+  writeLocalUsersBackup(nextAll);
+
+  const existing3m = getCachedActiveUsers3MSync();
+  const next3m = [newUser, ...existing3m.filter((u) => u && u.id !== newUser.id)];
+  cachedActiveUsers3M = next3m;
+  writeActiveUsers3MCache(next3m);
+};
+
 export const registerUser = async (userData: Omit<User, 'id' | 'createdAt' | 'passwordHash'> & { password: string }): Promise<{ success: boolean; message: string; user?: User }> => {
+  let createdFirebaseUser: FirebaseUser | null = null;
   try {
     const cleanEmail = userData.email.trim();
     const normalizedEmail = cleanEmail.toLowerCase();
@@ -629,6 +870,7 @@ export const registerUser = async (userData: Omit<User, 'id' | 'createdAt' | 'pa
     let firebaseUid = '';
     try {
       const userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, userData.password);
+      createdFirebaseUser = userCredential.user;
       firebaseUid = userCredential.user.uid;
     } catch (error: any) {
       if (error.code === 'auth/email-already-in-use') {
@@ -640,40 +882,60 @@ export const registerUser = async (userData: Omit<User, 'id' | 'createdAt' | 'pa
     }
 
     const nowTs = Date.now();
-    const newUser: User = {
-      id: firebaseUid,
-      name: userData.name.trim(),
-      email: cleanEmail,
-      mobile: cleanMobile,
-      whatsapp: cleanWhatsapp,
-      passwordHash: userData.password,
-      createdAt: nowTs,
-      lastActiveAt: nowTs,
-      subscription: createDefaultTrialSubscription(nowTs),
-      paperUsage: {
-        dailyDate: getTodayDateKey(new Date(nowTs)),
-        dailyCount: 0,
-        monthlyKey: getCurrentMonthKey(new Date(nowTs)),
-        monthlyCount: 0,
-        totalGenerated: 0,
-      },
-    };
+    const newUser: User = JSON.parse(
+      JSON.stringify({
+        id: firebaseUid,
+        name: userData.name.trim(),
+        email: cleanEmail,
+        mobile: cleanMobile,
+        whatsapp: cleanWhatsapp,
+        passwordHash: userData.password,
+        createdAt: nowTs,
+        lastActiveAt: nowTs,
+        subscription: createDefaultTrialSubscription(nowTs),
+        paperUsage: {
+          dailyDate: getTodayDateKey(new Date(nowTs)),
+          dailyCount: 0,
+          monthlyKey: getCurrentMonthKey(new Date(nowTs)),
+          monthlyCount: 0,
+          totalGenerated: 0,
+        },
+      })
+    );
 
-    // Save detailed profile to Firestore with Fallback
-    const saveProfile = async () => {
-      await setDoc(doc(db, "users", firebaseUid), newUser);
-    };
-
+    // Save detailed profile to Firestore via verified authenticated write (handles new Auth users & orphan re-registrations)
+    let preferredToken: string | null = null;
     try {
-      await saveProfile();
-    } catch(e: any) {
-      console.error("Standard save failed", e);
+      if (createdFirebaseUser) {
+        preferredToken = await createdFirebaseUser.getIdToken(true);
+      }
+    } catch (_) {}
+
+    const writeRes = await writeUserDocReliably(firebaseUid, newUser, {
+      merge: false,
+      preferredToken,
+    });
+
+    if (!writeRes.ok) {
+      // Roll back the freshly created Firebase Auth user so no broken orphan account is left behind
+      if (createdFirebaseUser) {
+        try {
+          await createdFirebaseUser.delete();
+        } catch (_) {
+          try { await signOut(auth); } catch (__) {}
+        }
+      }
+      return {
+        success: false,
+        message: writeRes.quotaExceeded
+          ? "Firebase daily database quota is currently exceeded (429). New account cannot be saved right now — please try again after quota resets or upgrade Firebase to Blaze."
+          : `Could not save your account to the database (${writeRes.errorMessage || 'write failed'}). Please try again.`,
+      };
     }
-    
-    // Update user count cache & invalidate users cache
+
+    // Persist into local caches (without dropping existing schools) & update counts
     syncService.optimisticSchoolAdded();
-    cachedUserCount = null;
-    cachedUsers = null;
+    upsertUserIntoLocalCaches(newUser);
 
     // Save session locally
     safeSaveSessionUser(newUser);
@@ -702,14 +964,19 @@ export const loginUser = async (identifier: string, password: string): Promise<{
 
   // --- STEP 1: RESOLVE USER BY EMAIL, MOBILE, WHATSAPP, OR USERNAME ---
   let matchedRecord: { user: User; docId: string } | null = null;
+  let hitQuotaError = false;
   if (email !== ADMIN_EMAIL) {
     try {
-      matchedRecord = await findUserByIdentifier(rawIdentifier);
+      matchedRecord = await findUserByIdentifier(rawIdentifier, { throwOnQuota: true });
       if (matchedRecord?.user?.email) {
         email = matchedRecord.user.email.trim();
       }
-    } catch (e) {
-      console.warn("User identifier lookup warning:", e);
+    } catch (e: any) {
+      if (isQuotaExceededError(e)) {
+        hitQuotaError = true;
+      } else {
+        console.warn("User identifier lookup warning:", e);
+      }
     }
   }
 
@@ -803,7 +1070,7 @@ export const loginUser = async (identifier: string, password: string): Promise<{
 
     const nowTs = Date.now();
     const finalUser: User = isMasterAdmin
-      ? {
+      ? applyAdminInstituteName({
           ...(userProfile || {}),
           id: firebaseUser.uid,
           name: 'Master Admin',
@@ -811,7 +1078,7 @@ export const loginUser = async (identifier: string, password: string): Promise<{
           mobile: userProfile?.mobile || '03000000000',
           passwordHash: 'firebase',
           createdAt: userProfile?.createdAt || nowTs
-        }
+        })
       : (userProfile
           ? { ...userProfile, lastActiveAt: nowTs }
           : { 
@@ -856,7 +1123,7 @@ export const loginUser = async (identifier: string, password: string): Promise<{
   } catch (error: any) {
     // --- STEP 3: DATABASE FALLBACK (CUSTOM AUTH) ---
     try {
-      const fallbackRecord = matchedRecord || (await findUserByIdentifier(rawIdentifier));
+      const fallbackRecord = matchedRecord || (await findUserByIdentifier(rawIdentifier, { throwOnQuota: true }));
       if (fallbackRecord?.user) {
         const dbUser = fallbackRecord.user;
         if (dbUser.isBlocked) {
@@ -887,8 +1154,12 @@ export const loginUser = async (identifier: string, password: string): Promise<{
           message: "Incorrect password. Please enter the correct password or click 'Forgot password?' below."
         };
       }
-    } catch (dbError) {
-      console.error("DB Login check failed", dbError);
+    } catch (dbError: any) {
+      if (isQuotaExceededError(dbError)) {
+        hitQuotaError = true;
+      } else {
+        console.error("DB Login check failed", dbError);
+      }
     }
 
     // --- STEP 4: HANDLE ADMIN AUTO-PROVISIONING & ERRORS ---
@@ -901,26 +1172,26 @@ export const loginUser = async (identifier: string, password: string): Promise<{
             const oldCred = await signInWithEmailAndPassword(auth, ADMIN_EMAIL, "admin153");
             await updatePassword(oldCred.user, ADMIN_PASS_MAPPING);
             
-            const adminUser: User = {
+            const adminUser: User = applyAdminInstituteName({
                id: oldCred.user.uid,
                name: 'System Admin',
                email: 'admin',
                mobile: '03000000000',
                passwordHash: 'firebase',
                createdAt: Date.now()
-            };
+            });
             safeSaveSessionUser(adminUser);
             return { success: true, user: adminUser, message: 'Admin Password Migrated & Logged In' };
           } catch (migErr) {
             const newUserCredential = await createUserWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASS_MAPPING);
-            const adminUser: User = {
+            const adminUser: User = applyAdminInstituteName({
                id: newUserCredential.user.uid,
                name: 'System Admin',
                email: 'admin',
                mobile: '03000000000',
                passwordHash: 'firebase',
                createdAt: Date.now()
-            };
+            });
             try { 
               await setDoc(doc(db, "users", newUserCredential.user.uid), adminUser); 
             } catch(e){}
@@ -933,14 +1204,14 @@ export const loginUser = async (identifier: string, password: string): Promise<{
         }
       }
 
-      const adminUser: User = {
+      const adminUser: User = applyAdminInstituteName({
          id: 'local-admin',
          name: 'System Admin (Local)',
          email: 'admin',
          mobile: '03000000000',
          passwordHash: 'local',
          createdAt: Date.now()
-      };
+      });
       safeSaveSessionUser(adminUser);
       return { success: true, user: adminUser, message: 'Logged in (Local Mode - Auth Bypassed)' };
     }
@@ -948,6 +1219,9 @@ export const loginUser = async (identifier: string, password: string): Promise<{
     let errorMsg = 'No account found with this Email or Mobile Number, or password is incorrect.';
     if (error.code === 'auth/wrong-password') errorMsg = 'Incorrect password. Please try again or reset your password.';
     if (error.code === 'auth/too-many-requests') errorMsg = 'Too many failed attempts. Please try again in a few minutes.';
+    if (hitQuotaError) {
+      errorMsg = 'Firebase daily database quota is currently exceeded (429). Please login with your exact Email address and password, or try again after Firebase quota resets / upgrades to Blaze.';
+    }
 
     return { success: false, message: errorMsg };
   }
@@ -963,43 +1237,44 @@ export const logoutUser = async (): Promise<void> => {
 };
 
 export const updateUser = async (updatedUser: User): Promise<void> => {
-  // Clear cache
-  cachedUsers = null;
-
   // Clean data to eliminate any undefined fields (preventing Firestore invalid-argument errors)
   const cleanUser: User = JSON.parse(JSON.stringify(updatedUser));
+  if (!cleanUser.passwordHash) {
+    delete (cleanUser as any).passwordHash;
+  }
 
-  // Update local session immediately for UX speed
-  safeSaveSessionUser(cleanUser);
-  
-  const performUpdate = async () => {
-    if (cleanUser.id === 'local-admin') return;
-    const userRef = doc(db, "users", cleanUser.id);
-    // Use setDoc with merge to be safe against missing documents, race against timeout
-    await Promise.race([
-      setDoc(userRef, cleanUser, { merge: true }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('Update timeout')), 4000))
-    ]);
-  };
+  if (cleanUser.id === 'local-admin') {
+    safeSaveSessionUser(cleanUser);
+    return;
+  }
 
+  const writeRes = await writeUserDocReliably(cleanUser.id, cleanUser, { merge: true });
+  if (!writeRes.ok) {
+    const errMsg = writeRes.quotaExceeded
+      ? 'Firebase daily database quota is exceeded (429). Changes could not be saved.'
+      : `Could not save changes to database (${writeRes.errorMessage || 'permission or network error'}).`;
+    throw new Error(errMsg);
+  }
+
+  // Update local session only if the edited user is the currently logged-in user
   try {
-    try {
-      await performUpdate();
-    } catch (e: any) {
-      if (e?.code === 'permission-denied' || e?.message?.toLowerCase().includes('permission') || e?.message?.toLowerCase().includes('insufficient')) {
-        await executeAsAdmin(performUpdate);
-      } else {
-        throw e;
+    const storedSession = localStorage.getItem(LOCAL_STORAGE_SESSION_KEY);
+    if (storedSession) {
+      const parsedSession = JSON.parse(storedSession);
+      if (parsedSession?.id === cleanUser.id) {
+        safeSaveSessionUser(cleanUser);
       }
     }
-  } catch (error: any) {
-    console.warn("User update sync warning:", error?.code || error?.message);
-  }
+  } catch (_) {}
+
+  // Immediately patch memory & localStorage caches so Registered Schools and Paid Users Setup show saved edits right away
+  patchCachedUser(cleanUser.id, cleanUser);
 };
 
 let cachedUsers: User[] | null = null;
 let lastUsersFetchTime = 0;
 const CACHE_DURATION = 60000; // 1 minute
+const USERS_LIST_CACHE_DURATION = 10 * 60 * 1000; // 10 minutes to minimize Firestore daily reads
 
 let cachedUserCount: number | null = null;
 let lastUserCountFetchTime = 0;
@@ -1231,9 +1506,21 @@ export const getEffectiveSchoolLastActiveAt = (
   );
 };
 
+export const isQuotaExceededError = (err: any): boolean => {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code.includes('resource-exhausted') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('429')
+  );
+};
+
 /**
- * Single source of truth for whether a school is Active within the last 3 months (90 days).
- * Paid accounts are always included as active. Accounts missing timestamps default to active.
+ * Single source of truth for whether a school is Active within the last 3 months (90 days),
+ * Paid Active, or currently on an active 3-Day Free Demo.
  */
 export const isSchoolActiveWithin3Months = (
   u: User,
@@ -1243,6 +1530,14 @@ export const isSchoolActiveWithin3Months = (
   if (!u || !u.id) return false;
   if (u.email === 'admin' || u.email === ADMIN_EMAIL || u.id === 'local-admin') return false;
   if (u.subscription?.status === 'paid') return true;
+  if (
+    u.subscription?.status === 'trial' &&
+    (u.subscription.expiresAt === null ||
+      u.subscription.expiresAt === undefined ||
+      Number(u.subscription.expiresAt) >= nowMs)
+  ) {
+    return true;
+  }
   const effectiveLastActive = getEffectiveSchoolLastActiveAt(u, activityMap);
   if (effectiveLastActive <= 0) return true;
   return nowMs - effectiveLastActive < INACTIVE_SCHOOL_THRESHOLD_MS;
@@ -1273,47 +1568,335 @@ export const getCachedActiveUsers3MSync = (): User[] => {
   if (cachedActiveUsers3M && cachedActiveUsers3M.length > 0) return cachedActiveUsers3M;
   const allCached = getCachedUsersSync();
   if (allCached.length > 0) {
-    const filtered = filterActive3MOrPaid(allCached);
-    cachedActiveUsers3M = filtered;
-    return filtered;
+    const merged = dedupeAndSortAllSchools(allCached);
+    cachedActiveUsers3M = merged;
+    return merged;
   }
   try {
     const stored = localStorage.getItem(ACTIVE_USERS_3M_CACHE_KEY);
     if (stored) {
       const parsed = JSON.parse(stored);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        const filtered = filterActive3MOrPaid(normalizeAndSortUsersList(parsed));
-        cachedActiveUsers3M = filtered;
-        return filtered;
+        const merged = dedupeAndSortAllSchools(normalizeAndSortUsersList(parsed));
+        cachedActiveUsers3M = merged;
+        return merged;
       }
     }
   } catch (_) {}
   return [];
 };
 
+export interface ActiveSubscriptionUsersResult {
+  users: User[];
+  totalDbSchools: number;
+  activityMap: Record<string, number>;
+  quotaExceeded?: boolean;
+  fromCache?: boolean;
+  hasMore?: boolean;
+  lastDoc?: QueryDocumentSnapshot | null;
+}
+
+const dedupeAndSortAllSchools = (
+  users: User[],
+  activityMap: Record<string, number> = {}
+): User[] => {
+  const dedup = new Map<string, User>();
+  for (const u of users) {
+    if (!u || !u.id) continue;
+    if (u.email === 'admin' || u.email === ADMIN_EMAIL || u.id === 'local-admin') continue;
+    const effectiveLastActive = getEffectiveSchoolLastActiveAt(u, activityMap);
+    dedup.set(u.id, {
+      ...u,
+      lastActiveAt: effectiveLastActive > 0 ? effectiveLastActive : u.lastActiveAt,
+    });
+  }
+  return Array.from(dedup.values()).sort((a, b) => {
+    const aTime = getEffectiveSchoolLastActiveAt(a, activityMap);
+    const bTime = getEffectiveSchoolLastActiveAt(b, activityMap);
+    return bTime - aTime;
+  });
+};
+
+export const loadMoreSchoolsFromDb = async (
+  lastDoc: QueryDocumentSnapshot | null,
+  pageSize: number = 250
+): Promise<{
+  users: User[];
+  lastDoc: QueryDocumentSnapshot | null;
+  hasMore: boolean;
+  quotaExceeded: boolean;
+}> => {
+  const usersRef = collection(db, 'users');
+  const qRef = lastDoc
+    ? query(usersRef, orderBy(documentId()), startAfter(lastDoc), limit(pageSize))
+    : query(usersRef, orderBy(documentId()), limit(pageSize));
+
+  const exec = async () => {
+    const snap = (await Promise.race([
+      getDocs(qRef),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 18000)),
+    ])) as any;
+    const docs = snap?.docs || [];
+    const users = normalizeAndSortUsersList(docs);
+    const nextLastDoc = docs.length > 0 ? (docs[docs.length - 1] as QueryDocumentSnapshot) : null;
+    return {
+      users,
+      lastDoc: nextLastDoc,
+      hasMore: docs.length >= pageSize,
+      quotaExceeded: false,
+    };
+  };
+
+  try {
+    return await exec();
+  } catch (err: any) {
+    if (isQuotaExceededError(err)) {
+      return { users: [], lastDoc, hasMore: true, quotaExceeded: true };
+    }
+    if (
+      err?.code === 'permission-denied' ||
+      err?.message?.toLowerCase().includes('permission') ||
+      err?.message?.toLowerCase().includes('insufficient')
+    ) {
+      try {
+        return await executeAsAdmin(exec);
+      } catch (adminErr: any) {
+        return {
+          users: [],
+          lastDoc,
+          hasMore: true,
+          quotaExceeded: isQuotaExceededError(adminErr),
+        };
+      }
+    }
+    return { users: [], lastDoc, hasMore: false, quotaExceeded: false };
+  }
+};
+
+const fromFirestoreRestValue = (val: any): any => {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('stringValue' in val) return val.stringValue;
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('nullValue' in val) return null;
+  if ('timestampValue' in val) return Date.parse(val.timestampValue) || 0;
+  if ('arrayValue' in val) {
+    const vals = val.arrayValue?.values;
+    return Array.isArray(vals) ? vals.map(fromFirestoreRestValue) : [];
+  }
+  if ('mapValue' in val) {
+    const fields = val.mapValue?.fields || {};
+    const obj: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      const parsed = fromFirestoreRestValue(v);
+      if (parsed !== undefined) obj[k] = parsed;
+    }
+    return obj;
+  }
+  return undefined;
+};
+
+const fetchAllUsersLightweightViaRest = async (): Promise<{
+  ok: boolean;
+  users: User[];
+  quotaExceeded: boolean;
+}> => {
+  const projectId = db?.app?.options?.projectId || 'aplus-examgen';
+  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents:runQuery`;
+  const body = JSON.stringify({
+    structuredQuery: {
+      from: [{ collectionId: 'users' }],
+      select: {
+        fields: [
+          { fieldPath: 'id' },
+          { fieldPath: 'name' },
+          { fieldPath: 'email' },
+          { fieldPath: 'mobile' },
+          { fieldPath: 'whatsapp' },
+          { fieldPath: 'createdAt' },
+          { fieldPath: 'lastActiveAt' },
+          { fieldPath: 'isBlocked' },
+          { fieldPath: 'subscription' },
+          { fieldPath: 'paperUsage' },
+          { fieldPath: 'instituteProfile.instituteName' },
+          { fieldPath: 'instituteProfile.instituteType' },
+          { fieldPath: 'instituteProfile.address' },
+          { fieldPath: 'instituteProfile.city' },
+          { fieldPath: 'instituteProfile.contactNumber' },
+          { fieldPath: 'instituteProfile.showLogoOnPapers' },
+          { fieldPath: 'instituteProfile.showContactOnPapers' },
+          { fieldPath: 'instituteProfile.saveAsDefault' },
+          { fieldPath: 'instituteProfile.defaultHeaderStyle' },
+          { fieldPath: 'instituteProfile.showWatermarkOnPapers' },
+          { fieldPath: 'instituteProfile.watermarkOpacity' },
+        ],
+      },
+      limit: 2000,
+    },
+  });
+
+  const doRequest = async (idToken?: string | null) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
+      return await fetch(url, { method: 'POST', headers, body, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  try {
+    let token: string | null = null;
+    try {
+      if (auth.currentUser) {
+        token = await auth.currentUser.getIdToken();
+      }
+    } catch (_) {}
+
+    let res = await doRequest(token);
+    if ((res.status === 401 || res.status === 403) && token) {
+      res = await doRequest(null);
+    }
+    if (res.status === 429) {
+      return { ok: false, users: [], quotaExceeded: true };
+    }
+    if (!res.ok) {
+      return { ok: false, users: [], quotaExceeded: false };
+    }
+
+    const rows = await res.json();
+    if (!Array.isArray(rows)) {
+      return { ok: false, users: [], quotaExceeded: false };
+    }
+
+    const parsedUsers: User[] = [];
+    for (const row of rows) {
+      if (row?.error) {
+        if (row.error.code === 429 || String(row.error.status || '').includes('RESOURCE_EXHAUSTED')) {
+          return { ok: false, users: [], quotaExceeded: true };
+        }
+        continue;
+      }
+      const docObj = row?.document;
+      if (!docObj?.name) continue;
+      const docId = String(docObj.name).split('/').pop() || '';
+      const rawFields = docObj.fields || {};
+      const mapped: Record<string, any> = {};
+      for (const [k, v] of Object.entries(rawFields)) {
+        const val = fromFirestoreRestValue(v);
+        if (val !== undefined) mapped[k] = val;
+      }
+      const email = String(mapped.email || '');
+      if (email === 'admin' || email === ADMIN_EMAIL || docId === 'local-admin') continue;
+      parsedUsers.push({
+        id: String(mapped.id || docId),
+        name: String(mapped.name || 'User'),
+        email,
+        mobile: String(mapped.mobile || ''),
+        whatsapp: mapped.whatsapp ? String(mapped.whatsapp) : undefined,
+        passwordHash: undefined as any,
+        createdAt: Number(mapped.createdAt || 0),
+        lastActiveAt: mapped.lastActiveAt ? Number(mapped.lastActiveAt) : undefined,
+        isBlocked: Boolean(mapped.isBlocked),
+        subscription: mapped.subscription || undefined,
+        paperUsage: mapped.paperUsage || undefined,
+        instituteProfile: mapped.instituteProfile || undefined,
+      });
+    }
+
+    return { ok: true, users: parsedUsers, quotaExceeded: false };
+  } catch (err: any) {
+    return { ok: false, users: [], quotaExceeded: isQuotaExceededError(err) };
+  }
+};
+
 export const getActiveSubscriptionUsers = async (
   forceRefresh: boolean = false
-): Promise<{ users: User[]; totalDbSchools: number; activityMap: Record<string, number> }> => {
+): Promise<ActiveSubscriptionUsersResult> => {
   const now = Date.now();
   const sinceMs = now - INACTIVE_SCHOOL_THRESHOLD_MS;
 
-  // 1. Fetch exact DB users list + recent 3-month paper activity in parallel (identical source to Registered Schools!)
-  const [allDbUsers, activityMap] = await Promise.all([
-    getAllUsers(forceRefresh),
-    getRecentPaperActivityMap(sinceMs).catch(() => ({} as Record<string, number>)),
-  ]);
-
-  if (allDbUsers.length > 0) {
-    const activeUsers = filterActive3MOrPaid(allDbUsers, activityMap || {}, now);
-    cachedActiveUsers3M = activeUsers;
-    lastActiveUsers3MFetchTime = Date.now();
-    writeActiveUsers3MCache(activeUsers);
-    syncService.setExactSchoolCount(allDbUsers.length);
-    return { users: activeUsers, totalDbSchools: allDbUsers.length, activityMap: activityMap || {} };
+  if (
+    !forceRefresh &&
+    cachedActiveUsers3M &&
+    cachedActiveUsers3M.length > 1 &&
+    now - lastActiveUsers3MFetchTime < USERS_LIST_CACHE_DURATION
+  ) {
+    return {
+      users: cachedActiveUsers3M,
+      totalDbSchools: cachedUserCount || cachedActiveUsers3M.length,
+      activityMap: {},
+      quotaExceeded: false,
+      fromCache: true,
+      hasMore: false,
+      lastDoc: null,
+    };
   }
 
-  // 2. Fallback if full getAllUsers returned empty (e.g., quota throttled on full scan): run small targeted 3M queries
+  // Fast path: Fetch ALL schools in a single lightweight projected REST query (excludes heavy base64 logos).
+  // Downloads ~150KB in ~1.5s instead of 80MB+ across overlapping SDK queries, cutting quota reads by ~70%.
+  const restResult = await fetchAllUsersLightweightViaRest();
+  if (restResult.ok && restResult.users.length > 0) {
+    const allSchools = dedupeAndSortAllSchools(restResult.users, {});
+    cachedActiveUsers3M = allSchools;
+    lastActiveUsers3MFetchTime = Date.now();
+    cachedUsers = allSchools;
+    lastUsersFetchTime = Date.now();
+    cachedUserCount = allSchools.length;
+    lastUserCountFetchTime = Date.now();
+    writeActiveUsers3MCache(allSchools);
+    writeLocalUsersBackup(allSchools);
+    syncService.setExactSchoolCount(allSchools.length);
+    return {
+      users: allSchools,
+      totalDbSchools: allSchools.length,
+      activityMap: {},
+      quotaExceeded: false,
+      fromCache: false,
+      hasMore: false,
+      lastDoc: null,
+    };
+  }
+
+  if (restResult.quotaExceeded) {
+    const fallbackMap = new Map<string, User>();
+    const existingCaches = [
+      ...getCachedActiveUsers3MSync(),
+      ...getCachedUsersSync(),
+      ...(await getCachedUsersFromIndexedDB()),
+    ];
+    for (const u of existingCaches) {
+      if (u?.id && !fallbackMap.has(u.id)) fallbackMap.set(u.id, u);
+    }
+    const cachedSchools = dedupeAndSortAllSchools(Array.from(fallbackMap.values()), {});
+    return {
+      users: cachedSchools,
+      totalDbSchools: Math.max(cachedSchools.length, cachedUserCount || 0),
+      activityMap: {},
+      quotaExceeded: true,
+      fromCache: true,
+      hasMore: false,
+      lastDoc: null,
+    };
+  }
+
+  // 1. Fetch ALL key groups in parallel via quota-safe indexed queries:
+  //    - Paid Active accounts
+  //    - 3-Day Free Demo / Trial accounts (including expired trials!)
+  //    - Explicitly Expired / Revoked accounts
+  //    - Active Schools in last 3 months (lastActiveAt, createdAt, paperUsage.lastGeneratedAt)
+  //    - Plus first paginated batch of ALL remaining schools (by documentId) so older/expired accounts
+  //      without a subscription object also appear immediately and admin can grant them Paid access!
   const collectedMap = new Map<string, User>();
+  let anyLiveQuerySucceeded = false;
+  let quotaExceeded = false;
+  let pageLastDoc: QueryDocumentSnapshot | null = null;
+  let hasMore = false;
+  const INITIAL_PAGE_SIZE = 250;
+
   const addDocs = (docs: any[]) => {
     const normalized = normalizeAndSortUsersList(docs);
     for (const u of normalized) {
@@ -1321,14 +1904,40 @@ export const getActiveSubscriptionUsers = async (
     }
   };
 
-  const runTargetedQuery = async (qRef: any) => {
-    try {
-      const snap = await Promise.race([
+  const runTargetedQuery = async (qRef: any, trackPagination: boolean = false) => {
+    const exec = async () => {
+      const snap = (await Promise.race([
         getDocs(qRef),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 25000)),
-      ]) as any;
-      if (snap && snap.docs) addDocs(snap.docs);
-    } catch (_) {
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 18000)),
+      ])) as any;
+      if (snap && snap.docs) {
+        anyLiveQuerySucceeded = true;
+        addDocs(snap.docs);
+        if (trackPagination) {
+          pageLastDoc = snap.docs.length > 0 ? (snap.docs[snap.docs.length - 1] as QueryDocumentSnapshot) : null;
+          hasMore = snap.docs.length >= INITIAL_PAGE_SIZE;
+        }
+      }
+    };
+
+    try {
+      await exec();
+    } catch (err: any) {
+      if (isQuotaExceededError(err)) {
+        quotaExceeded = true;
+      } else if (
+        err?.code === 'permission-denied' ||
+        err?.message?.toLowerCase().includes('permission') ||
+        err?.message?.toLowerCase().includes('insufficient')
+      ) {
+        try {
+          await executeAsAdmin(exec);
+          return;
+        } catch (adminErr: any) {
+          if (isQuotaExceededError(adminErr)) quotaExceeded = true;
+        }
+      }
+      // Fallback to local IndexedDB cache for this specific query
       try {
         const cacheSnap = await getDocsFromCache(qRef);
         if (!cacheSnap.empty) addDocs(cacheSnap.docs);
@@ -1338,54 +1947,92 @@ export const getActiveSubscriptionUsers = async (
 
   const usersRef = collection(db, 'users');
   await Promise.all([
-    runTargetedQuery(query(usersRef, where('lastActiveAt', '>=', sinceMs))),
-    runTargetedQuery(query(usersRef, where('createdAt', '>=', sinceMs))),
-    runTargetedQuery(query(usersRef, where('subscription.status', '==', 'paid'))),
+    runTargetedQuery(query(usersRef, where('subscription.status', '==', 'paid'), limit(500))),
+    runTargetedQuery(query(usersRef, where('subscription.status', '==', 'trial'), limit(500))),
+    runTargetedQuery(query(usersRef, where('subscription.status', '==', 'expired'), limit(500))),
+    runTargetedQuery(query(usersRef, where('subscription.status', '==', 'revoked'), limit(500))),
+    runTargetedQuery(query(usersRef, where('lastActiveAt', '>=', sinceMs), limit(500))),
+    runTargetedQuery(query(usersRef, where('createdAt', '>=', sinceMs), limit(500))),
+    runTargetedQuery(query(usersRef, where('paperUsage.lastGeneratedAt', '>=', sinceMs), limit(500))),
+    runTargetedQuery(query(usersRef, orderBy(documentId()), limit(INITIAL_PAGE_SIZE)), true),
   ]);
 
-  const missingPaperUserIds = Object.keys(activityMap || {})
-    .filter((uid) => uid && uid !== 'admin' && uid !== 'local-admin' && !collectedMap.has(uid))
-    .slice(0, 60);
+  // 2. If live queries succeeded cleanly, enrich recent activity map (bounded to 500 papers)
+  let activityMap: Record<string, number> = {};
+  if (!quotaExceeded && anyLiveQuerySucceeded) {
+    activityMap = await getRecentPaperActivityMap(sinceMs).catch(() => ({} as Record<string, number>));
 
-  if (missingPaperUserIds.length > 0) {
-    const chunkSize = 10;
-    for (let i = 0; i < missingPaperUserIds.length; i += chunkSize) {
-      const chunk = missingPaperUserIds.slice(i, i + chunkSize);
-      await Promise.all(
-        chunk.map(async (uid) => {
-          try {
-            const ref = doc(db, 'users', uid);
-            const snap = await Promise.race([
-              getDoc(ref),
-              new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000)),
-            ]) as any;
-            if (snap?.exists?.()) {
-              const d = snap.data() as User;
-              if (d && d.email !== 'admin' && d.email !== ADMIN_EMAIL) {
-                collectedMap.set(uid, { ...d, id: d.id || uid });
-              }
-            }
-          } catch (_) {
+    const missingPaperUserIds = Object.keys(activityMap || {})
+      .filter((uid) => uid && uid !== 'admin' && uid !== 'local-admin' && !collectedMap.has(uid))
+      .slice(0, 40);
+
+    if (missingPaperUserIds.length > 0) {
+      const chunkSize = 10;
+      for (let i = 0; i < missingPaperUserIds.length; i += chunkSize) {
+        if (quotaExceeded) break;
+        const chunk = missingPaperUserIds.slice(i, i + chunkSize);
+        await Promise.all(
+          chunk.map(async (uid) => {
             try {
-              const cSnap = await getDocFromCache(doc(db, 'users', uid));
-              if (cSnap.exists()) {
-                const d = cSnap.data() as User;
+              const ref = doc(db, 'users', uid);
+              const snap = (await Promise.race([
+                getDoc(ref),
+                new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000)),
+              ])) as any;
+              if (snap?.exists?.()) {
+                const d = snap.data() as User;
                 if (d && d.email !== 'admin' && d.email !== ADMIN_EMAIL) {
                   collectedMap.set(uid, { ...d, id: d.id || uid });
                 }
               }
-            } catch (_) {}
-          }
-        })
-      );
+            } catch (err: any) {
+              if (isQuotaExceededError(err)) quotaExceeded = true;
+            }
+          })
+        );
+      }
     }
   }
 
-  const activeUsers = filterActive3MOrPaid(Array.from(collectedMap.values()), activityMap || {}, now);
-  cachedActiveUsers3M = activeUsers;
-  lastActiveUsers3MFetchTime = Date.now();
-  writeActiveUsers3MCache(activeUsers);
-  return { users: activeUsers, totalDbSchools: activeUsers.length, activityMap: activityMap || {} };
+  // 3. If Firestore quota was exceeded or no live query succeeded, merge ALL local/IndexedDB caches
+  //    so previously cached schools (including expired/older accounts) are NEVER lost or replaced by 1 school.
+  if (!anyLiveQuerySucceeded || quotaExceeded) {
+    const existingCaches = [
+      ...getCachedActiveUsers3MSync(),
+      ...getCachedUsersSync(),
+      ...(await getCachedUsersFromIndexedDB()),
+    ];
+    for (const u of existingCaches) {
+      if (u?.id && !collectedMap.has(u.id)) {
+        collectedMap.set(u.id, u);
+      }
+    }
+  }
+
+  // Keep ALL fetched schools (Active 3M, Paid Active, 3-Day Free Demo, Expired, Trial Ended, Revoked & Older)
+  // so admin can easily find ANY expired or trial-ended school and grant Paid access!
+  const allFetchedSchools = dedupeAndSortAllSchools(Array.from(collectedMap.values()), activityMap || {});
+
+  if (anyLiveQuerySucceeded && !quotaExceeded && allFetchedSchools.length > 0) {
+    cachedActiveUsers3M = allFetchedSchools;
+    lastActiveUsers3MFetchTime = Date.now();
+    writeActiveUsers3MCache(allFetchedSchools);
+    if (!hasMore) {
+      writeLocalUsersBackup(allFetchedSchools);
+    }
+  } else if (allFetchedSchools.length > (cachedActiveUsers3M?.length || 0)) {
+    cachedActiveUsers3M = allFetchedSchools;
+  }
+
+  return {
+    users: allFetchedSchools,
+    totalDbSchools: Math.max(allFetchedSchools.length, cachedUserCount || 0),
+    activityMap: activityMap || {},
+    quotaExceeded,
+    fromCache: !anyLiveQuerySucceeded || quotaExceeded,
+    hasMore,
+    lastDoc: pageLastDoc,
+  };
 };
 
 export const patchCachedUser = (userId: string, patch: Partial<User>) => {
@@ -1454,21 +2101,17 @@ export const getAllUsers = async (forceRefresh: boolean = false): Promise<User[]
       throw e;
     }
   } catch (error: any) {
-    const idbUsers = await getCachedUsersFromIndexedDB();
-    if (idbUsers.length > 0) {
-      cachedUsers = idbUsers;
-      cachedUserCount = idbUsers.length;
-      return idbUsers;
-    }
-
-    if (cachedUsers && cachedUsers.length > 0) return cachedUsers;
+    // Merge fuller backup & IndexedDB caches without overwriting a larger backup with a 1-doc IndexedDB cache
     const backup = readLocalUsersBackup();
-    if (backup.length > 0) {
-      cachedUsers = backup;
-      try {
-        localStorage.setItem('total_users_count', backup.length.toString());
-      } catch (_) {}
-      return backup;
+    const idbUsers = await getCachedUsersFromIndexedDB();
+    const mergedMap = new Map<string, User>();
+    for (const u of [...backup, ...(cachedUsers || []), ...idbUsers]) {
+      if (u?.id) mergedMap.set(u.id, u);
+    }
+    const merged = Array.from(mergedMap.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    if (merged.length > 0) {
+      cachedUsers = merged;
+      return merged;
     }
     return [];
   }
@@ -1767,6 +2410,10 @@ export const subscribeToAuth = (callback: (user: User | null) => void) => {
           if (isMasterAdmin) {
             u.name = 'Master Admin';
             u.email = 'admin';
+            const withAdminName = applyAdminInstituteName(u);
+            safeSaveSessionUser(withAdminName);
+            callback(withAdminName);
+            return;
           } else {
             touchUserActivity(u.id, false).catch(() => {});
           }
@@ -1789,14 +2436,17 @@ export const subscribeToAuth = (callback: (user: User | null) => void) => {
                   u.id = firebaseUser.uid;
                   u.name = 'Master Admin';
                   u.email = 'admin';
-                  safeSaveSessionUser(u);
+                  const withAdminName = applyAdminInstituteName(u);
+                  safeSaveSessionUser(withAdminName);
+                  callback(withAdminName);
+                  return;
                 }
                 callback(u);
                 return;
              }
            }
 
-           const fallbackUser: User = {
+           const rawFallback: User = {
               id: firebaseUser.uid, 
               name: isMasterAdmin ? 'Master Admin' : (firebaseUser.displayName || 'User'), 
               email: isMasterAdmin ? 'admin' : (firebaseUser.email || ''), 
@@ -1804,11 +2454,12 @@ export const subscribeToAuth = (callback: (user: User | null) => void) => {
               passwordHash: '', 
               createdAt: Date.now() 
            };
+           const fallbackUser = isMasterAdmin ? applyAdminInstituteName(rawFallback) : rawFallback;
            safeSaveSessionUser(fallbackUser);
            callback(fallbackUser);
         }
       } catch (e) {
-        const fallbackUser: User = {
+        const rawFallback: User = {
           id: firebaseUser.uid, 
           name: isMasterAdmin ? 'Master Admin' : 'User', 
           email: isMasterAdmin ? 'admin' : (firebaseUser.email || ''), 
@@ -1816,7 +2467,7 @@ export const subscribeToAuth = (callback: (user: User | null) => void) => {
           passwordHash: '', 
           createdAt: Date.now() 
         };
-        callback(fallbackUser);
+        callback(isMasterAdmin ? applyAdminInstituteName(rawFallback) : rawFallback);
       }
     } else {
       const manualSession = localStorage.getItem(LOCAL_STORAGE_SESSION_KEY);

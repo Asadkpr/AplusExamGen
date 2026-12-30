@@ -588,7 +588,7 @@ export const getRecentPaperActivityMap = async (sinceMs: number): Promise<Record
   } catch (_) {}
 
   const fetchRecent = async () => {
-    const q = query(collection(db, COLLECTION), where('createdAt', '>=', sinceMs));
+    const q = query(collection(db, COLLECTION), where('createdAt', '>=', sinceMs), limit(500));
     const snap = await getDocs(q);
     snap.docs.forEach(d => recordPaper(d.data()));
   };
@@ -602,7 +602,7 @@ export const getRecentPaperActivityMap = async (sinceMs: number): Promise<Record
       } catch (_) {}
     } else {
       try {
-        const cacheQ = query(collection(db, COLLECTION), where('createdAt', '>=', sinceMs));
+        const cacheQ = query(collection(db, COLLECTION), where('createdAt', '>=', sinceMs), limit(500));
         const cacheSnap = await getDocsFromCache(cacheQ);
         cacheSnap.docs.forEach(d => recordPaper(d.data()));
       } catch (_) {}

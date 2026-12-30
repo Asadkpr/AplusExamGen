@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { BubbleSheetPosition, InstituteProfile, PaperPatternSection, Question } from '../types';
+import { ADMIN_INSTITUTE_NAME } from '../constants';
 import { renderFormattedTextWithLatex } from '../services/latexTableRenderer';
 import { matchesQuestionType } from '../services/questionTypeService';
 import {
@@ -115,7 +116,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
   layoutMode,
   medium = 'English',
   showAnswerKey = false,
-  baseFontSize = 13,
+  baseFontSize = 15,
   lineSpacing = 0,
   timeAllowed = '2:00 Hours',
   objectiveTime = '20 Mins',
@@ -124,7 +125,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
   chaptersDisplay,
   headerStyle = 'default',
   pageBreakAfterMCQ = false,
-  bubbleSheetPosition = 'above_mcq',
+  bubbleSheetPosition = 'none',
   watermarkOpacity,
   papersPerSheet = 1,
   isPaidUser = false,
@@ -566,7 +567,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
 
   const getLayoutStyles = (mode: number, baseSize: number) => {
     // Flexible baseSize scaling between 8px and 20px
-    const safeBaseSize = Math.max(8, Math.min(baseSize || 13, 20));
+    const safeBaseSize = Math.max(8, Math.min(baseSize || 15, 20));
     const scale = safeBaseSize / 12;
 
     switch (mode) {
@@ -632,7 +633,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
   // Adaptive MCQ Page-1 fit typography & spacing (active only when 9th–12th class MCQs need compaction to stay on Page 1)
   const effectiveMcqScale = shouldKeepMcqsOnPage1 ? mcqFitScale : 1;
   const isCompactMcqMode = shouldKeepMcqsOnPage1 && effectiveMcqScale < 0.995;
-  const safeBaseSizeNum = Math.max(8, Math.min(baseFontSize || 13, 20));
+  const safeBaseSizeNum = Math.max(8, Math.min(baseFontSize || 15, 20));
   const mcqQuestionFontSize = isCompactMcqMode
     ? `${Math.max(8, Number((safeBaseSizeNum * effectiveMcqScale).toFixed(2)))}px`
     : styles.questionText;
@@ -1159,6 +1160,14 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
     );
   };
 
+  const renderInstituteHeadingText = (rawName: string | undefined, fallback: string) => {
+    const value = rawName || fallback;
+    if (value.trim().toLowerCase() === ADMIN_INSTITUTE_NAME.toLowerCase()) {
+      return <span className="normal-case">{ADMIN_INSTITUTE_NAME}</span>;
+    }
+    return value;
+  };
+
   const renderPaperHeader = (partType?: 'objective' | 'subjective') => {
     const showLogo = Boolean(displayLogoUrl && instituteProfile?.showLogoOnPapers);
     const resolvedHeaderTime = pageBreakAfterMCQ
@@ -1225,7 +1234,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
              {showLogo && (
                 <div className="w-20 h-12 flex-shrink-0"><img src={displayLogoUrl} alt="Logo" style={{ filter: 'grayscale(100%)' }} className="w-full h-full object-contain grayscale" /></div>
              )}
-             <h1 style={{ fontSize: '22px', lineHeight: '1.2' }} className="font-black uppercase tracking-tighter m-0">{instituteProfile?.instituteName || "STEP ACADEMY"}</h1>
+             <h1 style={{ fontSize: '22px', lineHeight: '1.2' }} className="font-black uppercase tracking-tighter m-0">{renderInstituteHeadingText(instituteProfile?.instituteName, "STEP ACADEMY")}</h1>
           </div>
           
           <table className="w-full border-collapse border border-black text-black" style={{ fontSize: '11px', lineHeight: '1.35' }}>
@@ -1264,7 +1273,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
       return (
         <div className="border-[1.5px] border-black mb-2 relative z-10" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }} dir="ltr">
           <div className="text-center text-black border-b-[1.5px] border-black p-1.5">
-            <h1 style={{ fontSize: '18px', lineHeight: '1.25' }} className="font-black uppercase m-0">{instituteProfile?.instituteName || "APLUS ACADEMY"}</h1>
+            <h1 style={{ fontSize: '18px', lineHeight: '1.25' }} className="font-black uppercase m-0">{renderInstituteHeadingText(instituteProfile?.instituteName, "APLUS ACADEMY")}</h1>
             <p style={{ fontSize: '10px', lineHeight: '1.3' }} className="font-bold m-0 mt-0.5">{instituteProfile?.address || ""}</p>
           </div>
           
@@ -1357,7 +1366,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                  <div className="w-16 h-16 flex-shrink-0 border border-black p-1"><img src={displayLogoUrl} alt="Logo" style={{ filter: 'grayscale(100%)' }} className="w-full h-full object-contain grayscale" /></div>
               )}
               <div className="flex flex-col items-center">
-                 <h1 style={{ fontSize: '20px', lineHeight: '1.2' }} className="font-black uppercase m-0 tracking-wider">{instituteProfile?.instituteName || "INSTITUTE NAME"}</h1>
+                 <h1 style={{ fontSize: '20px', lineHeight: '1.2' }} className="font-black uppercase m-0 tracking-wider">{renderInstituteHeadingText(instituteProfile?.instituteName, "INSTITUTE NAME")}</h1>
                  <p style={{ fontSize: '11px', lineHeight: '1.3' }} className="font-bold m-0 mt-1">{instituteProfile?.address || ""}</p>
               </div>
            </div>
@@ -1376,7 +1385,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
         <div className="mb-2 relative z-10" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }} dir="ltr">
            <div className="flex justify-between items-end border-b-2 border-black pb-1.5 text-black">
               <div className="flex flex-col">
-                 <h1 style={{ fontSize: '22px', lineHeight: '1.2' }} className="font-black uppercase m-0">{instituteProfile?.instituteName || "ACADEMY NAME"}</h1>
+                 <h1 style={{ fontSize: '22px', lineHeight: '1.2' }} className="font-black uppercase m-0">{renderInstituteHeadingText(instituteProfile?.instituteName, "ACADEMY NAME")}</h1>
                  <p style={{ fontSize: '12px', lineHeight: '1.3' }} className="font-bold m-0 mt-1 tracking-wide">{instituteProfile?.address || "Address of the institute"}</p>
               </div>
               {showLogo && (
@@ -1398,7 +1407,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
         <div className="mb-3 relative z-10 border border-black rounded-xl overflow-hidden" style={{ fontFamily: englishFontStack, lineHeight: '1.35' }} dir="ltr">
            <div className="bg-black text-white p-2 flex justify-between items-center">
               <div className="flex flex-col">
-                 <h1 style={{ fontSize: '18px', lineHeight: '1.2' }} className="font-black uppercase m-0">{instituteProfile?.instituteName || "INSTITUTE"}</h1>
+                 <h1 style={{ fontSize: '18px', lineHeight: '1.2' }} className="font-black uppercase m-0">{renderInstituteHeadingText(instituteProfile?.instituteName, "INSTITUTE")}</h1>
                  <p style={{ fontSize: '9px', lineHeight: '1.3' }} className="font-normal m-0 mt-0.5">{instituteProfile?.address || "Campus Address"}</p>
               </div>
               <div className="text-right flex flex-col">
@@ -1423,7 +1432,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
             <div className={`${styles.logoSize} flex-shrink-0 invisible`} />
           )}
           <div className="flex-grow text-center px-1">
-            <h1 style={{ fontSize: styles.headerTitle, lineHeight: '1.25' }} className="font-bold uppercase tracking-tight mb-0.5 text-black">{instituteProfile?.instituteName || "INSTITUTE NAME"}</h1>
+            <h1 style={{ fontSize: styles.headerTitle, lineHeight: '1.25' }} className="font-bold uppercase tracking-tight mb-0.5 text-black">{renderInstituteHeadingText(instituteProfile?.instituteName, "INSTITUTE NAME")}</h1>
             <p style={{ fontSize: styles.headerInfo, lineHeight: '1.3' }} className="flex items-center justify-center gap-2 opacity-80 text-black">
               <span>{instituteProfile?.address}</span>
               {instituteProfile?.showContactOnPapers && <><span className="opacity-30">|</span><span className="font-semibold">{instituteProfile?.contactNumber}</span></>}
@@ -1720,7 +1729,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
           )}
           <div className="flex-grow text-center">
             <h1 style={{ fontSize: '16px' }} className="font-bold uppercase tracking-tight m-0 text-black">
-              {instituteProfile?.instituteName || 'INSTITUTE NAME'}
+              {renderInstituteHeadingText(instituteProfile?.instituteName, 'INSTITUTE NAME')}
             </h1>
             <div style={{ fontSize: '12px' }} className="font-black uppercase tracking-widest mt-0.5 text-black">
               MCQs ANSWER KEY

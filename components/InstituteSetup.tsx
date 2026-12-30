@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { APP_NAME, COPYRIGHT_TEXT, INSTITUTE_TYPES, PUNJAB_CITIES } from '../constants';
+import { APP_NAME, ADMIN_INSTITUTE_NAME, COPYRIGHT_TEXT, INSTITUTE_TYPES, PUNJAB_CITIES } from '../constants';
 import { updateUser, changeUserPassword } from '../services/authService';
+import { isAdminAccount } from '../services/subscriptionService';
 import { User, InstituteProfile } from '../types';
 import { Input } from './Input';
 import { Select } from './Select';
@@ -54,11 +55,14 @@ const convertToBlackAndWhiteDataUrl = (src: string): Promise<string> => {
 };
 
 export const InstituteSetup: React.FC<InstituteSetupProps> = ({ user, onSuccess, onBack }) => {
-  const savedInstituteName = (user.instituteProfile?.instituteName || '').trim();
+  const isAdmin = isAdminAccount(user);
+  const savedInstituteName = isAdmin
+    ? ADMIN_INSTITUTE_NAME
+    : (user.instituteProfile?.instituteName || '').trim();
   const isInstituteNameLocked = Boolean(savedInstituteName);
 
   const [formData, setFormData] = useState<Omit<InstituteProfile, 'logoUrl'>>({
-    instituteName: user.instituteProfile?.instituteName || '',
+    instituteName: isAdmin ? ADMIN_INSTITUTE_NAME : (user.instituteProfile?.instituteName || ''),
     instituteType: user.instituteProfile?.instituteType || '',
     address: user.instituteProfile?.address || '',
     city: user.instituteProfile?.city || '',

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Button } from './Button';
 import { Input } from './Input'; 
-import { CLASSES, SUBJECTS_BY_CLASS, CARD_COLORS } from '../constants';
+import { CLASSES, SUBJECTS_BY_CLASS, CARD_COLORS, ADMIN_INSTITUTE_NAME } from '../constants';
 import { getSubjects } from '../services/subjectService';
 import { getChapters } from '../services/chapterService';
 import { getPatterns, getPatternsByClassAndSubject } from '../services/patternService';
@@ -158,6 +158,20 @@ const isChapterMandatory = (chapterName: string, mandatoryNumbers: string[]) => 
 export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, initialPattern, initialPaper, onUserUpdated }) => {
   const [step, setStep] = useState(1);
   const isUserAdmin = isAdminAccount(user);
+  const effectiveInstituteProfile = useMemo(() => {
+    if (!isUserAdmin) return user.instituteProfile;
+    return {
+      instituteType: 'College / Higher Secondary',
+      address: '',
+      city: '',
+      contactNumber: '',
+      showLogoOnPapers: true,
+      showContactOnPapers: true,
+      saveAsDefault: true,
+      ...(user.instituteProfile || {}),
+      instituteName: ADMIN_INSTITUTE_NAME,
+    };
+  }, [isUserAdmin, user.instituteProfile]);
   const [lockModalEval, setLockModalEval] = useState<UserAccessEvaluation | null>(null);
   const [isVerifyingQuota, setIsVerifyingQuota] = useState(false);
   const [isRefreshingAccess, setIsRefreshingAccess] = useState(false);
@@ -227,7 +241,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
   const [autoSelectQuestions, setAutoSelectQuestions] = useState(true);
   const [selectedMedium, setSelectedMedium] = useState<'English' | 'Urdu' | 'Both'>('English');
   const [showAnswerKey, setShowAnswerKey] = useState(false);
-  const [fontSize, setFontSize] = useState(13);
+  const [fontSize, setFontSize] = useState(15);
   const [lineSpacing, setLineSpacing] = useState(0); // -10 to 10 scale, 0 is compact default
   const getInitialHeaderStyle = (): 'default' | 'sba' | 'layout3' | 'layout4' | 'layout5' | 'layout6' | 'layout7' | 'layout8' => {
     if (initialPaper?.headerStyle) return initialPaper.headerStyle;
@@ -244,7 +258,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
     getInitialHeaderStyle()
   );
   const [pageBreakAfterMCQ, setPageBreakAfterMCQ] = useState(false);
-  const [bubbleSheetPosition, setBubbleSheetPosition] = useState<BubbleSheetPosition>('above_mcq');
+  const [bubbleSheetPosition, setBubbleSheetPosition] = useState<BubbleSheetPosition>('none');
   const [papersPerSheet, setPapersPerSheet] = useState<1 | 2>(initialPaper?.papersPerSheet || 1);
   const [showQuestionBorder, setShowQuestionBorder] = useState<boolean>(() => {
     if (initialPaper?.showQuestionBorder !== undefined) return initialPaper.showQuestionBorder;
@@ -454,13 +468,13 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
       setEffectiveSections(paper.sections);
       setOriginalSections(paper.sections); 
       setSelectedMedium(paper.medium || 'English');
-      setFontSize(Math.max(8, Math.min(paper.fontSize || 13, 20)));
+      setFontSize(Math.max(8, Math.min(paper.fontSize || 15, 20)));
       setLineSpacing(paper.lineSpacing !== undefined && paper.lineSpacing !== 2 ? paper.lineSpacing : 0);
       setPaperTime(paper.timeAllowed || '2:00 Hours');
       setPaperCode(paper.paperCode || '');
       setPageBreakAfterMCQ(Boolean(paper.pageBreakAfterMCQ));
       setHeaderStyle(paper.headerStyle || getInitialHeaderStyle());
-      if (paper.bubbleSheetPosition) setBubbleSheetPosition(paper.bubbleSheetPosition);
+      setBubbleSheetPosition(paper.bubbleSheetPosition || 'none');
       if (paper.papersPerSheet) setPapersPerSheet(paper.papersPerSheet);
       if (paper.showQuestionBorder !== undefined) setShowQuestionBorder(paper.showQuestionBorder);
       if (paper.watermarkOpacity !== undefined) setWatermarkOpacity(normalizeWatermarkLevel(paper.watermarkOpacity));
@@ -1220,20 +1234,20 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
         totalMarks: totalMarks,
         sections: effectiveSections,
         questions: questions,
-        instituteProfile: user.instituteProfile || undefined,
+        instituteProfile: effectiveInstituteProfile || undefined,
         userId: user.id || 'admin',
         createdBy: isUserAdmin ? 'Master Admin' : (user.name || 'User'),
         selectedChapterIds: selectedChapters || [],
         selectedSubtopicIds: selectedSubtopics || [],
         formattedChapters: getChaptersDisplay() || '',
         medium: selectedMedium || 'English',
-        fontSize: fontSize || 13,
+        fontSize: fontSize || 15,
         lineSpacing: lineSpacing ?? 0,
         timeAllowed: paperTime || '2:00 Hours',
         paperCode: paperCode || '',
         pageBreakAfterMCQ: Boolean(pageBreakAfterMCQ),
         headerStyle: headerStyle || 'default',
-        bubbleSheetPosition: bubbleSheetPosition || 'above_mcq',
+        bubbleSheetPosition: bubbleSheetPosition || 'none',
         papersPerSheet: papersPerSheet || 1,
         watermarkOpacity: watermarkOpacity,
         showQuestionBorder: Boolean(showQuestionBorder)
@@ -3088,7 +3102,7 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                           }}
                         >
                           <PrintablePaper
-                            instituteProfile={user.instituteProfile}
+                            instituteProfile={effectiveInstituteProfile}
                             classLevel={selectedClass}
                             subject={selectedSubject}
                             totalMarks={effectiveSections.reduce((acc, s) => acc + (s.attemptCount * s.marksPerQuestion), 0)}

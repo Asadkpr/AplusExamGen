@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { User, ViewState } from '../types';
-import { getAllUsers, getCachedUserCountSync, resetUserCache } from '../services/authService';
+import { getUserCount, getCachedUserCountSync, resetUserCache } from '../services/authService';
 import { getCachedAnnouncementsSync, subscribeToAnnouncements, resetAnnouncementCache } from '../services/announcementService';
 import { getCachedPaperCountSync, getCachedTodayPaperCountSync, resetPaperCache, getSavedPapers } from '../services/paperService';
 import { getCachedPatternCountSync, resetPatternCache, getPatterns } from '../services/patternService';
@@ -100,9 +100,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
     if (isAdmin) {
       try {
-        const users = await getAllUsers(force);
-        setUserCount(users.length);
-        syncService.setExactSchoolCount(users.length);
+        const count = await getUserCount(force);
+        if (count > 0) {
+          setUserCount(count);
+          syncService.setExactSchoolCount(count);
+        }
       } catch (_) {}
 
       try {
