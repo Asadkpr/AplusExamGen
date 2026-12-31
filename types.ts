@@ -184,6 +184,34 @@ export interface SavedPaper {
   showQuestionBorder?: boolean;
 }
 
+export type PdfCategory =
+  | 'smart_syllabus'
+  | 'pairing_scheme'
+  | 'model_paper'
+  | 'mock_test'
+  | 'past_papers'
+  | 'pectaa_test_series'
+  | 'esheet_creation'
+  | 'kids_pdf_books';
+
+export interface PdfResource {
+  id: string;
+  title: string;
+  category: PdfCategory;
+  classLevel: string;
+  subject?: string;
+  year?: string;
+  description?: string;
+  sourceType: 'upload' | 'link';
+  externalUrl?: string;
+  fileName?: string;
+  fileSize?: number;
+  chunkCount?: number;
+  uploadedBy: string;
+  createdAt: number;
+  updatedAt?: number;
+}
+
 export type ViewState = 
   | 'LOGIN' 
   | 'SIGNUP' 
@@ -199,4 +227,5 @@ export type ViewState =
   | 'ABOUT_US'
   | 'TEACHERS_DIRECTORY'
   | 'SUBSCRIPTION_MANAGEMENT'
-  | 'NEWS_ANNOUNCEMENTS';
+  | 'NEWS_ANNOUNCEMENTS'
+  | 'PDF_LIBRARY';

@@ -8,6 +8,7 @@ import { resetChapterCache } from '../services/chapterService';
 import { resetSubjectCache } from '../services/subjectService';
 import { resetQuestionCache } from '../services/questionService';
 import { resetQuestionTypeCache } from '../services/questionTypeService';
+import { resetPdfLibraryCache } from '../services/pdfLibraryService';
 import { syncService, DashboardStats, getStartOfTodayMs } from '../services/syncService';
 import {
   evaluateUserAccess,
@@ -41,7 +42,8 @@ import {
   Lock,
   Clock,
   CheckCircle2,
-  MessageCircle
+  MessageCircle,
+  BookOpen
 } from 'lucide-react';
 
 interface DashboardProps {
@@ -128,6 +130,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       resetSubjectCache();
       resetQuestionCache();
       resetQuestionTypeCache();
+      resetPdfLibraryCache();
       await syncService.refreshServerCounts(user.id, isAdmin, true);
       await hydrateFallbackCounts(true);
       if (onRefreshUser) {
@@ -165,6 +168,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     { id: 'SAVED_PAPERS', label: 'Saved Papers', icon: <FolderOpen size={19} strokeWidth={1.9} /> },
     { id: 'NEWS_ANNOUNCEMENTS', label: 'News & Announcements', icon: <Megaphone size={19} strokeWidth={1.9} /> },
     ...(isAdmin ? [
+      { id: 'PDF_LIBRARY', label: 'PDF Library', icon: <BookOpen size={19} strokeWidth={1.9} /> },
       { id: 'SUBSCRIPTION_MANAGEMENT', label: 'Paid Users Setup', icon: <Crown size={19} strokeWidth={1.9} /> },
       { id: 'PAPER_PATTERNS', label: 'Paper Patterns', icon: <Layout size={19} strokeWidth={1.9} /> },
       { id: 'UPLOAD_PAPER', label: 'Upload Paper', icon: <UploadCloud size={19} strokeWidth={1.9} /> },
@@ -727,6 +731,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       <div className="flex-grow min-w-0">
                         <h3 className="text-sm font-bold text-[#0F172A] truncate">Upload Paper</h3>
                         <p className="text-[#64748B] text-xs mt-0.5 truncate">Import new questions via Excel / CSV</p>
+                      </div>
+                      <ChevronRight size={16} className="text-[#64748B] group-hover:text-[#0F172A] shrink-0" />
+                    </div>
+
+                    <div
+                      onClick={() => onNavigate('PDF_LIBRARY')}
+                      className="bg-[#FBF9F5] hover:bg-[#F5EFE4] border border-[#E6D5B8] rounded-xl p-4 flex items-center gap-3.5 cursor-pointer group transition-all sm:col-span-2"
+                    >
+                      <div className="w-10 h-10 rounded-xl bg-[#C29B61] text-white flex items-center justify-center shrink-0 shadow-sm group-hover:scale-105 transition-transform">
+                        <BookOpen size={18} />
+                      </div>
+                      <div className="flex-grow min-w-0">
+                        <h3 className="text-sm font-bold text-[#0F172A] truncate">PDF Library</h3>
+                        <p className="text-[#64748B] text-xs mt-0.5 truncate">Syllabus, schemes, past papers &amp; kids books</p>
                       </div>
                       <ChevronRight size={16} className="text-[#64748B] group-hover:text-[#0F172A] shrink-0" />
                     </div>

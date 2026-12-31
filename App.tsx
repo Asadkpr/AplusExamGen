@@ -9,6 +9,7 @@ import { resetChapterCache } from './services/chapterService';
 import { resetSubjectCache } from './services/subjectService';
 import { resetQuestionCache } from './services/questionService';
 import { resetQuestionTypeCache } from './services/questionTypeService';
+import { resetPdfLibraryCache } from './services/pdfLibraryService';
 import { syncService } from './services/syncService';
 import { useBackHandler, pushBackGuard } from './services/backNavigationService';
 import { Login } from './components/Login';
@@ -26,6 +27,7 @@ import { TeachersDirectory } from './components/TeachersDirectory';
 import { SubscriptionManagement } from './components/SubscriptionManagement';
 import { SubscriptionLockModal } from './components/SubscriptionLockModal';
 import { NewsAnnouncements } from './components/NewsAnnouncements';
+import { PdfLibrary } from './components/PdfLibrary';
 import { WhatsAppButton } from './components/WhatsAppButton';
 import { ThemeProvider } from './context/ThemeContext';
 import { LOCAL_STORAGE_SESSION_KEY } from './constants';
@@ -171,6 +173,7 @@ const App: React.FC = () => {
     resetSubjectCache();
     resetQuestionCache();
     resetQuestionTypeCache();
+    resetPdfLibraryCache();
     syncService.clearCache();
     if (userId) {
       syncService.refreshServerCounts(userId, isAdmin);
@@ -265,6 +268,7 @@ const App: React.FC = () => {
       'PAPER_PATTERNS',
       'TEACHERS_DIRECTORY',
       'SUBSCRIPTION_MANAGEMENT',
+      'PDF_LIBRARY',
     ];
     if (adminOnlyViews.includes(view) && !isAdminUser(currentUser)) {
       setCurrentView('DASHBOARD');
@@ -430,6 +434,12 @@ const App: React.FC = () => {
         )}
         {currentView === 'NEWS_ANNOUNCEMENTS' && currentUser && (
           <NewsAnnouncements 
+            user={currentUser}
+            onBack={() => setCurrentView('DASHBOARD')}
+          />
+        )}
+        {currentView === 'PDF_LIBRARY' && currentUser && isAdminUser(currentUser) && (
+          <PdfLibrary 
             user={currentUser}
             onBack={() => setCurrentView('DASHBOARD')}
           />
