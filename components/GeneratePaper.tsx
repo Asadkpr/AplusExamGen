@@ -50,6 +50,8 @@ import {
 } from '../services/punjabEnglishBoardPatterns';
 import { useBackHandler, pushBackGuard } from '../services/backNavigationService';
 import { renderFormattedTextWithLatex } from '../services/latexTableRenderer';
+import { getRtlFontClass, getRtlLang } from '../services/scriptUtils';
+import { CategorizedSubjectPicker } from './CategorizedSubjectPicker';
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import { 
@@ -92,12 +94,18 @@ const isEnglishSubject = (subject: string) => {
 };
 
 // Internal utility to render formatted text, equations, and LaTeX tables in selection UI
-const renderFormattedPreview = (text: string) => {
+const renderFormattedPreview = (text: string, subject?: string) => {
   if (!text) return null;
   const hasUrdu = /[\u0600-\u06FF]/.test(text);
+  const rtlClass = hasUrdu ? getRtlFontClass(text, subject) : '';
+  const rtlLang = hasUrdu ? getRtlLang(text, subject) : undefined;
   return (
-    <span className={`${hasUrdu ? 'font-urdu text-right block' : ''} whitespace-pre-wrap`} dir={hasUrdu ? 'rtl' : 'ltr'}>
-      {renderFormattedTextWithLatex(text, { variant: 'preview', isUrduContext: hasUrdu })}
+    <span
+      className={`${hasUrdu ? `${rtlClass} text-right block` : ''} whitespace-pre-wrap`}
+      dir={hasUrdu ? 'rtl' : 'ltr'}
+      lang={rtlLang}
+    >
+      {renderFormattedTextWithLatex(text, { variant: 'preview', isUrduContext: hasUrdu, subject })}
     </span>
   );
 };
@@ -1894,11 +1902,11 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
           </div>
         )}
         {showUrdu && (
-          <div className={isDual ? "grid grid-cols-2 gap-x-4 gap-y-0.5 text-right font-urdu" : "flex flex-wrap flex-row-reverse gap-x-6 gap-y-1 font-urdu w-full"} dir="rtl">
+          <div className={isDual ? "grid grid-cols-2 gap-x-4 gap-y-0.5 text-right" : "flex flex-wrap flex-row-reverse gap-x-6 gap-y-1 w-full"} dir="rtl">
             {urduOpts.map((opt, i) => (
-              <div key={i} className={`flex items-start gap-1.5 text-[12px] leading-snug ${q.correctAnswer === String.fromCharCode(65 + i) ? 'text-gold-500 font-black' : 'text-theme-text-muted opacity-80'}`}>
+              <div key={i} className={`flex items-start gap-1.5 text-[12px] leading-snug ${getRtlFontClass(opt, selectedSubject)} ${q.correctAnswer === String.fromCharCode(65 + i) ? 'text-gold-500 font-black' : 'text-theme-text-muted opacity-80'}`} lang={getRtlLang(opt, selectedSubject)}>
                 <span className="opacity-30 font-bold shrink-0">({String.fromCharCode(65 + i)})</span>
-                <span className="break-words">{renderFormattedPreview(opt)}</span>
+                <span className="break-words">{renderFormattedPreview(opt, selectedSubject)}</span>
               </div>
             ))}
           </div>
@@ -1928,9 +1936,9 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
             <div className="flex-grow overflow-hidden">
               {question ? (
                 <div>
-                  <div className={`text-[11px] text-theme-text-main leading-tight font-medium whitespace-pre-wrap ${(question.text || question.textUrdu || '').includes('\\begin{') ? '' : 'line-clamp-2'}`}>{renderFormattedPreview(question.text || question.textUrdu || '')}</div>
+                  <div className={`text-[11px] text-theme-text-main leading-tight font-medium whitespace-pre-wrap ${(question.text || question.textUrdu || '').includes('\\begin{') ? '' : 'line-clamp-2'}`}>{renderFormattedPreview(question.text || question.textUrdu || '', selectedSubject)}</div>
                   {question.text && question.textUrdu && (
-                    <div className={`text-[11px] text-right text-theme-text-muted font-urdu mt-0.5 whitespace-pre-wrap ${question.textUrdu.includes('\\begin{') ? '' : 'line-clamp-1'}`} dir="rtl">{renderFormattedPreview(question.textUrdu)}</div>
+                    <div className={`text-[11px] text-right text-theme-text-muted ${getRtlFontClass(question.textUrdu, selectedSubject)} mt-0.5 whitespace-pre-wrap ${question.textUrdu.includes('\\begin{') ? '' : 'line-clamp-1'}`} dir="rtl" lang={getRtlLang(question.textUrdu, selectedSubject)}>{renderFormattedPreview(question.textUrdu, selectedSubject)}</div>
                   )}
                   <div className="flex items-center gap-2 mt-1">
                     <span className="text-[8px] bg-gold-500/10 text-gold-500 px-1.5 py-0.5 rounded font-black uppercase tracking-tighter border border-gold-500/20 [.light-theme_&]:bg-gold-100 [.light-theme_&]:text-gold-700 [.light-theme_&]:border-gold-200">{question.type}</span>
@@ -2087,25 +2095,13 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                   <p className="text-theme-text-muted font-bold uppercase tracking-widest text-xs">Instantly Loading Subjects...</p>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-6 justify-items-center max-w-6xl mx-auto">
-                  {classSubjects.map((subj, idx) => {
-                    const color = CARD_COLORS[idx % CARD_COLORS.length];
-                    return (
-                    <div key={subj} onClick={() => handleSubjectSelect(subj)} className={`group relative cursor-pointer rounded-2xl border-2 p-5 flex flex-col items-center justify-center text-center transition-all duration-300 w-full h-32 sm:h-36 overflow-hidden bg-white shadow-sm ${selectedSubject === subj ? `border-[#C29B61] bg-[#FBF6EE] shadow-md scale-[1.03]` : `${color.border} ${color.hoverBorder} hover:bg-[#FBF9F5] hover:-translate-y-1 ${color.shadow}`}`}>
-                      <div className={`absolute inset-0 bg-gradient-to-br ${color.from} ${color.to} transition-opacity duration-500 ${selectedSubject === subj ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`} />
-                      <div className={`relative z-10 transition-colors duration-300 mb-2 ${selectedSubject === subj ? 'text-[#B0894F]' : `${color.icon} ${color.groupHoverIcon}`}`}>
-                         <Layers size={28} className={`transition-transform duration-300 ${selectedSubject === subj ? 'scale-110' : 'group-hover:scale-110'}`} />
-                      </div>
-                      <span className={`relative z-10 font-extrabold text-base md:text-lg leading-tight transition-all duration-300 ${selectedSubject === subj ? 'text-[#0F172A] tracking-wide' : 'text-[#0F172A] group-hover:text-[#94703C] group-hover:tracking-wide'}`}>{subj}</span>
-                    </div>
-                  )})}
-                  {classSubjects.length === 0 && (
-                    <div className="col-span-full py-20 text-center opacity-50">
-                      <AlertTriangle size={48} className="mx-auto mb-4" />
-                      <p className="font-bold uppercase tracking-widest text-xs">No subjects found for {selectedClass}</p>
-                    </div>
-                  )}
-                </div>
+                <CategorizedSubjectPicker
+                  subjects={classSubjects}
+                  classLevel={selectedClass}
+                  selectedSubject={selectedSubject}
+                  onSelectSubject={handleSubjectSelect}
+                  emptyMessage={`No subjects found for ${selectedClass}`}
+                />
               )}
             </div>
           )}
@@ -2577,8 +2573,8 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                                                     <div className="flex items-start gap-2.5">
                                                       {isSelected ? <CheckSquare className="text-gold-500 shrink-0 mt-0.5" size={20} /> : <Square className="text-theme-text-muted shrink-0 mt-0.5" size={20} />}
                                                       <div className="flex-grow min-w-0">
-                                                          <p className="text-[12px] sm:text-sm text-theme-text-main font-medium whitespace-pre-wrap leading-snug">{renderFormattedPreview(q.text)}</p>
-                                                          {q.textUrdu && <p className="text-[13px] text-right text-theme-text-muted font-urdu mt-1 whitespace-pre-wrap" dir="rtl">{renderFormattedPreview(q.textUrdu)}</p>}
+                                                          <p className="text-[12px] sm:text-sm text-theme-text-main font-medium whitespace-pre-wrap leading-snug">{renderFormattedPreview(q.text, selectedSubject)}</p>
+                                                          {q.textUrdu && <p className={`text-[13px] text-right text-theme-text-muted ${getRtlFontClass(q.textUrdu, selectedSubject)} mt-1 whitespace-pre-wrap`} dir="rtl" lang={getRtlLang(q.textUrdu, selectedSubject)}>{renderFormattedPreview(q.textUrdu, selectedSubject)}</p>}
                                                       </div>
                                                     </div>
                                                     {renderMCQOptionsSelection(q)}
@@ -2643,10 +2639,10 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                                               <div className="flex-grow min-w-0">
                                                 <div className={`grid grid-cols-1 ${q.textUrdu ? 'md:grid-cols-2' : ''} gap-3 items-start`}>
                                                   <div>
-                                                    <p className="text-xs sm:text-sm text-theme-text-main leading-snug font-medium whitespace-pre-wrap">{renderFormattedPreview(q.text)}</p>
-                                                    {q.subtopic && <p className={`text-[8px] text-theme-text-muted mt-1 uppercase tracking-widest font-black border-t border-surface-700/50 pt-0.5 inline-block ${isUrduPaper ? 'font-urdu' : ''}`}>Topic: {renderFormattedPreview(q.subtopic)}</p>}
+                                                    <p className="text-xs sm:text-sm text-theme-text-main leading-snug font-medium whitespace-pre-wrap">{renderFormattedPreview(q.text, selectedSubject)}</p>
+                                                    {q.subtopic && <p className={`text-[8px] text-theme-text-muted mt-1 uppercase tracking-widest font-black border-t border-surface-700/50 pt-0.5 inline-block ${isUrduPaper ? getRtlFontClass(q.subtopic, selectedSubject) : ''}`}>Topic: {renderFormattedPreview(q.subtopic, selectedSubject)}</p>}
                                                   </div>
-                                                  {q.textUrdu && (<div className="border-t md:border-t-0 md:border-l border-surface-700/50 pt-1.5 md:pt-0 md:pl-4"><p className="text-base sm:text-lg text-right text-theme-text-main leading-relaxed font-urdu whitespace-pre-wrap" dir="rtl">{renderFormattedPreview(q.textUrdu)}</p></div>)}
+                                                  {q.textUrdu && (<div className="border-t md:border-t-0 md:border-l border-surface-700/50 pt-1.5 md:pt-0 md:pl-4"><p className={`text-base sm:text-lg text-right text-theme-text-main leading-relaxed ${getRtlFontClass(q.textUrdu, selectedSubject)} whitespace-pre-wrap`} dir="rtl" lang={getRtlLang(q.textUrdu, selectedSubject)}>{renderFormattedPreview(q.textUrdu, selectedSubject)}</p></div>)}
                                                 </div>
                                               </div>
                                             </div>
@@ -2687,8 +2683,8 @@ export const GeneratePaper: React.FC<GeneratePaperProps> = ({ user, onBack, init
                                   <div key={q.id} onClick={() => !isAlreadyInSection && swapQuestionPart(q.id)} className={`p-3 rounded-xl border transition-all ${isAlreadyInSection ? 'opacity-30 border-surface-700 cursor-not-allowed grayscale' : 'border-surface-700 bg-surface-800/60 cursor-pointer hover:border-gold-500 group shadow-md'}`}>
                                      <div className="flex items-start justify-between gap-4">
                                         <div className="flex-grow">
-                                           <p className="text-[13px] text-theme-text-main leading-snug font-medium whitespace-pre-wrap">{renderFormattedPreview(q.text)}</p>
-                                           {q.textUrdu && <p className="text-[12px] text-right text-theme-text-muted font-urdu mt-2 whitespace-pre-wrap" dir="rtl">{renderFormattedPreview(q.textUrdu)}</p>}
+                                           <p className="text-[13px] text-theme-text-main leading-snug font-medium whitespace-pre-wrap">{renderFormattedPreview(q.text, selectedSubject)}</p>
+                                           {q.textUrdu && <p className={`text-[12px] text-right text-theme-text-muted ${getRtlFontClass(q.textUrdu, selectedSubject)} mt-2 whitespace-pre-wrap`} dir="rtl" lang={getRtlLang(q.textUrdu, selectedSubject)}>{renderFormattedPreview(q.textUrdu, selectedSubject)}</p>}
                                            <div className="mt-2 flex items-center gap-2">
                                               <span className="text-[8px] bg-surface-900 text-theme-text-muted px-1.5 py-0.5 rounded font-bold uppercase border border-surface-700">{q.type}</span>
                                               {q.subtopic && <span className="text-[8px] text-theme-text-muted font-bold">/ {q.subtopic}</span>}

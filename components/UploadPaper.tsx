@@ -30,6 +30,8 @@ import {
 } from 'lucide-react';
 import { Chapter, User, Question, Subtopic, QuestionType } from '../types';
 import { renderFormattedTextWithLatex, validateQuestionLatex, LatexValidationError } from '../services/latexTableRenderer';
+import { getRtlFontClass, getRtlLang, isArabicText } from '../services/scriptUtils';
+import { CategorizedSubjectPicker } from './CategorizedSubjectPicker';
 
 interface UploadPaperProps {
   user: User;
@@ -67,12 +69,18 @@ const ENGLISH_SUBTYPES = [
 const isUrduText = (text: string) => /[\u0600-\u06FF]/.test(text || '');
 
 // Utility to render text with support for LaTeX tables (\begin{array}), equations, *bold*, **bold**, <b>bold</b> and :underline: in preview
-const renderFormattedTextPreview = (text: string) => {
+const renderFormattedTextPreview = (text: string, subject?: string) => {
   if (!text) return null;
   const isUrdu = isUrduText(text);
+  const rtlClass = isUrdu ? getRtlFontClass(text, subject) : '';
+  const rtlLang = isUrdu ? getRtlLang(text, subject) : undefined;
   return (
-    <span className={`${isUrdu ? 'font-urdu text-right block text-lg' : ''} whitespace-pre-wrap`} dir={isUrdu ? 'rtl' : 'ltr'}>
-      {renderFormattedTextWithLatex(text, { variant: 'preview', isUrduContext: isUrdu })}
+    <span
+      className={`${isUrdu ? `${rtlClass} text-right block text-lg` : ''} whitespace-pre-wrap`}
+      dir={isUrdu ? 'rtl' : 'ltr'}
+      lang={rtlLang}
+    >
+      {renderFormattedTextWithLatex(text, { variant: 'preview', isUrduContext: isUrdu, subject })}
     </span>
   );
 };
@@ -1073,56 +1081,47 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
                    </Button>
                  )}
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-6">
+              <div className="space-y-6">
                 {isActionLoading && availableSubjects.length === 0 ? (
-                  <div className="col-span-full py-12 text-center text-[#475569] flex flex-col items-center">
+                  <div className="py-12 text-center text-[#475569] flex flex-col items-center">
                      <RefreshCw className="animate-spin mb-2" />
                      <span>Loading Subjects...</span>
                   </div>
                 ) : (
-                  <>
-                    {availableSubjects.map((subj, idx) => {
-                      const color = CARD_COLORS[idx % CARD_COLORS.length];
-                      return (
-                      <div 
-                        key={subj} 
-                        className={`group relative cursor-pointer rounded-2xl border-2 bg-white p-5 flex flex-col items-center justify-center gap-3 text-center transition-all duration-300 overflow-hidden w-full h-36 ${color.border} ${color.hoverBorder} hover:bg-[#FBF9F5] hover:-translate-y-1 shadow-sm ${color.shadow} ${isEnglishSubject(subj) ? 'ring-2 ring-emerald-500/20 shadow-[0_0_15px_rgba(16,185,129,0.1)]' : ''}`}
-                        onClick={() => { setSelectedSubject(subj); loadChapters(subj, selectedClass); setStep(3); }}
-                      >
-                        <div className={`absolute inset-0 bg-gradient-to-br ${color.from} ${color.to} opacity-0 group-hover:opacity-100 transition-opacity duration-500`} />
-                        <div className={`relative z-10 ${color.icon} ${color.groupHoverIcon} transition-colors duration-300`}>
-                            <Layers size={28} className="transition-transform duration-300 group-hover:scale-110" />
+                  <CategorizedSubjectPicker
+                    subjects={availableSubjects}
+                    classLevel={selectedClass}
+                    selectedSubject={selectedSubject}
+                    onSelectSubject={(subj) => { setSelectedSubject(subj); loadChapters(subj, selectedClass); setStep(3); }}
+                    cardClassName={(subj) => isEnglishSubject(subj) ? 'ring-2 ring-emerald-500/20 shadow-[0_0_15px_rgba(16,185,129,0.1)]' : ''}
+                    renderBadge={(subj) =>
+                      isEnglishSubject(subj) ? (
+                        <div className="absolute top-1.5 left-1.5 bg-emerald-600 text-white px-1.5 py-0.5 rounded font-black text-[7px] uppercase tracking-tighter shadow z-20">
+                          Smart Parse
                         </div>
-                        {isAdmin && (
-                          <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity z-20">
-                            <button 
-                              onClick={(e) => { e.stopPropagation(); setEditingSubjectOriginalName(subj); setNewSubjectName(subj); setEditSubjectModal(true); }}
-                              className="p-1.5 bg-blue-50 text-blue-700 border border-blue-200 rounded hover:bg-blue-600 hover:text-white transition-colors"
-                            >
-                              <Edit size={14} />
-                            </button>
-                            <button 
-                              onClick={(e) => { e.stopPropagation(); handleDeleteSubject(subj); }}
-                              className="p-1.5 bg-red-50 text-red-600 border border-red-200 rounded hover:bg-red-600 hover:text-white transition-colors"
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          </div>
-                        )}
-                        {isEnglishSubject(subj) && <div className="absolute -top-2 -right-2 bg-emerald-600 text-white px-2 py-0.5 rounded font-black text-[8px] uppercase tracking-tighter shadow-lg z-20">Specialized Parsing</div>}
-                        <h3 className="relative z-10 font-extrabold text-[#0F172A] group-hover:text-[#94703C] text-base md:text-lg leading-tight transition-all duration-300 group-hover:tracking-wide">{subj}</h3>
-                      </div>
-                    )})}
-                    {isAdmin && (
-                      <div 
-                        onClick={() => setAddSubjectModal(true)}
-                        className="group relative cursor-pointer rounded-2xl border-2 border-dashed border-gray-700 bg-white/70 hover:bg-white p-5 flex flex-col items-center justify-center gap-3 text-center transition-all duration-300 hover:border-[#C29B61] hover:-translate-y-1 w-full h-36"
-                      >
-                        <Plus size={32} className="text-[#64748B] group-hover:text-[#B0894F] mb-2 transition-transform group-hover:scale-110" />
-                        <span className="text-xs font-bold text-[#475569] group-hover:text-[#B0894F] uppercase">Add New</span>
-                      </div>
-                    )}
-                  </>
+                      ) : null
+                    }
+                    renderTopRight={(subj) =>
+                      isAdmin ? (
+                        <div className="absolute top-1.5 right-1.5 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity z-20">
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); setEditingSubjectOriginalName(subj); setNewSubjectName(subj); setEditSubjectModal(true); }}
+                            className="p-1 bg-blue-50 text-blue-700 border border-blue-200 rounded hover:bg-blue-600 hover:text-white transition-colors"
+                          >
+                            <Edit size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); handleDeleteSubject(subj); }}
+                            className="p-1 bg-red-50 text-red-600 border border-red-200 rounded hover:bg-red-600 hover:text-white transition-colors"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      ) : null
+                    }
+                  />
                 )}
               </div>
             </div>
@@ -1376,11 +1375,11 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
                                                 Malformed LaTeX
                                               </span>
                                             )}
-                                            <span className={`text-[9px] text-[#475569] font-semibold ml-auto italic ${isUrduPaper ? 'font-urdu' : ''}`}>{renderFormattedTextPreview(q.subtopic || '')}</span>
+                                            <span className={`text-[9px] text-[#475569] font-semibold ml-auto italic ${isUrduPaper ? getRtlFontClass(q.subtopic, selectedSubject) : ''}`}>{renderFormattedTextPreview(q.subtopic || '', selectedSubject)}</span>
                                           </div>
                                           <div className={`grid grid-cols-1 ${q.text && q.textUrdu ? 'md:grid-cols-2' : ''} gap-4`}>
-                                            {q.text && <div className="text-[12px] text-[#0F172A] font-medium leading-relaxed overflow-x-auto">{renderFormattedTextPreview(q.text)}</div>}
-                                            {q.textUrdu && <div className="text-[13px] text-right text-[#0F172A] leading-relaxed font-urdu overflow-x-auto" dir="rtl">{renderFormattedTextPreview(q.textUrdu)}</div>}
+                                            {q.text && <div className="text-[12px] text-[#0F172A] font-medium leading-relaxed overflow-x-auto">{renderFormattedTextPreview(q.text, selectedSubject)}</div>}
+                                            {q.textUrdu && <div className={`text-[13px] text-right text-[#0F172A] leading-relaxed ${getRtlFontClass(q.textUrdu, selectedSubject)} overflow-x-auto`} dir="rtl" lang={getRtlLang(q.textUrdu, selectedSubject)}>{renderFormattedTextPreview(q.textUrdu, selectedSubject)}</div>}
                                           </div>
                                           
                                           {((q.options && q.options.length > 0) || (q.optionsUrdu && q.optionsUrdu.length > 0)) && (
@@ -1390,7 +1389,7 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
                                                   {q.options.map((opt, oIdx) => (
                                                     <div key={oIdx} className={`text-[12px] text-[#0F172A] flex items-center gap-1.5 px-1.5 py-0.5 rounded ${q.correctAnswer === String.fromCharCode(65 + oIdx) ? 'bg-[#FBF6EE] text-[#94703C] font-bold' : ''}`}>
                                                       <span className={`w-4 h-4 rounded-full flex items-center justify-center border text-[10px] ${q.correctAnswer === String.fromCharCode(65+oIdx) ? 'bg-[#C29B61] border-[#C29B61] text-white font-black' : 'border-slate-300 text-[#475569]'}`}>{String.fromCharCode(65+oIdx)}</span>
-                                                      <div className="truncate">{renderFormattedTextPreview(opt)}</div>
+                                                      <div className="truncate">{renderFormattedTextPreview(opt, selectedSubject)}</div>
                                                     </div>
                                                   ))}
                                                 </div>
@@ -1398,9 +1397,9 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
                                               {q.optionsUrdu && q.optionsUrdu.length > 0 && (
                                                 <div className="space-y-1" dir="rtl">
                                                   {q.optionsUrdu.map((opt, oIdx) => (
-                                                    <div key={oIdx} className={`text-[13px] text-[#0F172A] font-urdu flex items-center gap-1.5 px-1.5 py-0.5 rounded ${q.correctAnswer === String.fromCharCode(65 + oIdx) ? 'bg-[#FBF6EE] text-[#94703C] font-bold' : ''}`}>
+                                                    <div key={oIdx} className={`text-[13px] text-[#0F172A] ${getRtlFontClass(opt, selectedSubject)} flex items-center gap-1.5 px-1.5 py-0.5 rounded ${q.correctAnswer === String.fromCharCode(65 + oIdx) ? 'bg-[#FBF6EE] text-[#94703C] font-bold' : ''}`} lang={getRtlLang(opt, selectedSubject)}>
                                                       <span className={`w-4 h-4 rounded-full flex items-center justify-center border text-[10px] ${q.correctAnswer === String.fromCharCode(65+oIdx) ? 'bg-[#C29B61] border-[#C29B61] text-white font-black' : 'border-slate-300 text-[#475569]'}`}>{String.fromCharCode(65+oIdx)}</span>
-                                                      <div>{renderFormattedTextPreview(opt)}</div>
+                                                      <div>{renderFormattedTextPreview(opt, selectedSubject)}</div>
                                                     </div>
                                                   ))}
                                                 </div>

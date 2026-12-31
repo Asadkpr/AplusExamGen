@@ -149,8 +149,44 @@ export const InstituteSetup: React.FC<InstituteSetupProps> = ({ user, onSuccess,
   };
 
   const validate = (): boolean => {
-    setErrors({});
-    return true; // Always return true to avoid blocking the user
+    if (isAdmin) {
+      setErrors({});
+      return true;
+    }
+
+    const newErrors: Record<string, string> = {};
+    const effectiveName = (isInstituteNameLocked ? savedInstituteName : formData.instituteName || '').trim();
+    const cleanAddress = (formData.address || '').trim();
+    const cleanCity = (formData.city || '').trim();
+    const cleanContact = (formData.contactNumber || '').trim();
+    const contactDigits = cleanContact.replace(/\D/g, '');
+
+    if (!logoPreview) {
+      newErrors.logo = 'Institute Logo is required';
+    }
+    if (effectiveName.length < 3) {
+      newErrors.instituteName = 'Institute Name is required (min 3 characters)';
+    }
+    if (!formData.instituteType || !formData.instituteType.trim()) {
+      newErrors.instituteType = 'Please select an Institute Type';
+    }
+    if (cleanAddress.length < 3) {
+      newErrors.address = 'Institute Address is required (min 3 characters)';
+    }
+    if (!cleanCity) {
+      newErrors.city = 'City is required';
+    }
+    if (!cleanContact) {
+      newErrors.contactNumber = 'Institute Contact Number is required';
+    } else if (contactDigits.length < 10 || contactDigits.length > 13) {
+      newErrors.contactNumber = 'Enter a valid contact number (e.g. 03001234567 or 04231234567)';
+    }
+    if (!formData.defaultHeaderStyle) {
+      newErrors.defaultHeaderStyle = 'Please select a Default Paper Header Style';
+    }
+
+    setErrors(newErrors);
+    return Object.keys(newErrors).length === 0;
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -191,9 +227,13 @@ export const InstituteSetup: React.FC<InstituteSetupProps> = ({ user, onSuccess,
       await updateUser(updatedUser);
       setIsLoading(false);
       onSuccess(updatedUser);
-    } catch (error) {
+    } catch (error: any) {
       setIsLoading(false);
-      onSuccess(updatedUser);
+      setErrors(prev => ({
+        ...prev,
+        submit: error?.message || 'Could not save your profile to the database. Please try again.',
+      }));
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
@@ -216,6 +256,7 @@ export const InstituteSetup: React.FC<InstituteSetupProps> = ({ user, onSuccess,
     }
     if (newPass === currentPass) {
       setPassError('New password must be different from current password.');
+      return;
     }
 
     setIsPassLoading(true);
@@ -265,7 +306,9 @@ export const InstituteSetup: React.FC<InstituteSetupProps> = ({ user, onSuccess,
             {Object.keys(errors).length > 0 && (
               <div className="bg-red-900/20 border border-red-500/50 rounded-lg p-3 flex items-center gap-3 animate-fadeIn">
                 <AlertCircle className="text-red-500 shrink-0" size={18} />
-                <p className="text-xs text-red-400 font-bold uppercase tracking-tight">Please complete all required fields below.</p>
+                <p className="text-xs text-red-400 font-bold uppercase tracking-tight">
+                  {errors.submit || 'Please complete all required fields below before continuing.'}
+                </p>
               </div>
             )}
 
@@ -291,7 +334,7 @@ export const InstituteSetup: React.FC<InstituteSetupProps> = ({ user, onSuccess,
                           <input id="file-upload" name="file-upload" type="file" className="sr-only" accept="image/*" onChange={handleFileChange} />
                         </label>
                       </div>
-                      <p className="text-[10px] text-theme-text-muted uppercase tracking-widest font-bold">Optional • PNG/JPG max 150KB (Auto Black & White)</p>
+                      <p className="text-[10px] text-theme-text-muted uppercase tracking-widest font-bold">Required • PNG/JPG max 150KB (Auto Black & White)</p>
                     </>
                   )}
                 </div>
@@ -346,13 +389,15 @@ export const InstituteSetup: React.FC<InstituteSetupProps> = ({ user, onSuccess,
 
             <div className="mb-4">
               <label className="block text-sm font-bold text-theme-text-main mb-1 uppercase tracking-tight">
-                Default Paper Header Style
+                Default Paper Header Style <span className="text-red-500">*</span>
               </label>
               <select
                 name="defaultHeaderStyle"
                 value={formData.defaultHeaderStyle || 'default'}
                 onChange={handleChange}
-                className="w-full px-4 py-2.5 bg-gray-800 border border-gray-700 rounded-lg focus:ring-2 focus:ring-gold-500/50 focus:border-gold-500 transition-colors text-theme-text-main font-bold outline-none cursor-pointer"
+                className={`w-full px-4 py-2.5 bg-gray-800 border rounded-lg focus:ring-2 focus:ring-gold-500/50 focus:border-gold-500 transition-colors text-theme-text-main font-bold outline-none cursor-pointer ${
+                  errors.defaultHeaderStyle ? 'border-red-500 focus:border-red-500' : 'border-gray-700'
+                }`}
               >
                 <option value="default">Default Header</option>
                 <option value="sba">SBA Header</option>
@@ -363,6 +408,7 @@ export const InstituteSetup: React.FC<InstituteSetupProps> = ({ user, onSuccess,
                 <option value="layout7">Layout 7</option>
                 <option value="layout8">Layout 8</option>
               </select>
+              {errors.defaultHeaderStyle && <p className="mt-1 text-xs text-red-400 font-medium">{errors.defaultHeaderStyle}</p>}
               <p className="text-[10px] text-theme-text-muted mt-1 font-bold uppercase tracking-tight">
                 This header layout will be automatically applied to all your papers.
               </p>

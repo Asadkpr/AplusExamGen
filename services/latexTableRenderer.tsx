@@ -1,4 +1,10 @@
 import React from 'react';
+import {
+  ARABIC_FONT_STACK,
+  URDU_FONT_STACK,
+  isArabicText,
+  splitInlineArabicRuns
+} from './scriptUtils';
 
 export interface LatexValidationError {
   row?: number;
@@ -10,6 +16,7 @@ export interface LatexValidationError {
 export interface RenderLatexOptions {
   variant?: 'paper' | 'preview';
   isUrduContext?: boolean;
+  subject?: string;
 }
 
 const isUrduText = (text: string) => /[\u0600-\u06FF]/.test(text || '');
@@ -1027,19 +1034,44 @@ const renderLatexCellContent = (
 
   const hasUrdu = isUrduText(cell);
   if (hasUrdu) {
-    const urduFontStack = "'Jameel Noori Nastaleeq', 'Noto Nastaliq Urdu', serif";
+    const cellIsArabic = isArabicText(cell, options.subject);
+    const cellFontStack = cellIsArabic ? ARABIC_FONT_STACK : URDU_FONT_STACK;
     const unwrappedUrdu = cell.replace(/\\(?:text|textbf|mathrm)\{([^}]*)\}/g, '$1');
-    // Split Urdu portions vs math/LTR portions
+    // Split RTL portions vs math/LTR portions
     const parts = unwrappedUrdu.split(/(\$[^$]+\$|\\[a-zA-Z]+(?:\{[^}]*\})*|[A-Za-z0-9_^+\-=×÷/().,]+)/g);
     return (
       <span
         dir="rtl"
-        style={{ fontFamily: urduFontStack, lineHeight: 1.45, display: 'inline-block' }}
+        lang={cellIsArabic ? 'ar' : undefined}
+        className={cellIsArabic ? 'font-arabic' : 'font-urdu'}
+        style={{ fontFamily: cellFontStack, lineHeight: cellIsArabic ? 1.8 : 1.45, display: 'inline-block' }}
       >
         {parts.map((part, pIdx) => {
           if (!part) return null;
           if (isUrduText(part)) {
-            return <React.Fragment key={pIdx}>{part}</React.Fragment>;
+            if (cellIsArabic) {
+              return <React.Fragment key={pIdx}>{part}</React.Fragment>;
+            }
+            const runs = splitInlineArabicRuns(part, options.subject);
+            return (
+              <React.Fragment key={pIdx}>
+                {runs.map((run, rIdx) =>
+                  run.isArabic ? (
+                    <span
+                      key={rIdx}
+                      lang="ar"
+                      dir="rtl"
+                      className="font-arabic"
+                      style={{ fontFamily: ARABIC_FONT_STACK, unicodeBidi: 'isolate' }}
+                    >
+                      {run.text}
+                    </span>
+                  ) : (
+                    <React.Fragment key={rIdx}>{run.text}</React.Fragment>
+                  )
+                )}
+              </React.Fragment>
+            );
           }
           if (part.trim()) {
             const cleanPart = part.replace(/^\$|\$$/g, '');
@@ -1644,8 +1676,30 @@ export const renderFormattedTextWithLatex = (
 
     const parts = normalized.split(/(\*\*.*?\*\*|\+\+.*?\+\+)/g);
 
+    const renderArabicAwareChunk = (chunkText: string, keyBase: string) => {
+      const runs = splitInlineArabicRuns(chunkText, options.subject);
+      if (runs.length === 1 && !runs[0].isArabic) return chunkText;
+      return runs.map((run, rIdx) =>
+        run.isArabic ? (
+          <span
+            key={`${keyBase}-ar-${rIdx}`}
+            lang="ar"
+            dir="rtl"
+            className="font-arabic"
+            style={{ fontFamily: ARABIC_FONT_STACK, unicodeBidi: 'isolate' }}
+          >
+            {run.text}
+          </span>
+        ) : (
+          <React.Fragment key={`${keyBase}-rt-${rIdx}`}>{run.text}</React.Fragment>
+        )
+      );
+    };
+
     const renderPlainSegment = (plain: string, keyBase: string) => {
-      if (!hasUrdu) return plain;
+      if (!hasUrdu) {
+        return renderArabicAwareChunk(plain, keyBase);
+      }
       const ltrChunks = plain.split(
         /([A-Za-z0-9][A-Za-z0-9\s.,°/%+\-=×÷()^]*[A-Za-z0-9°%)]|[A-Za-z]+|\d+(?:\.\d+)?)/g
       );
@@ -1663,7 +1717,11 @@ export const renderFormattedTextWithLatex = (
             </span>
           );
         }
-        return chunk;
+        return (
+          <React.Fragment key={`${keyBase}-mix-${cIdx}`}>
+            {renderArabicAwareChunk(chunk, `${keyBase}-mix-${cIdx}`)}
+          </React.Fragment>
+        );
       });
     };
 

@@ -31,6 +31,20 @@ import { ThemeProvider } from './context/ThemeContext';
 import { LOCAL_STORAGE_SESSION_KEY } from './constants';
 import { evaluateUserAccess, syncTrialRolloutAnchor, UserAccessEvaluation } from './services/subscriptionService';
 
+const hasCompletedProfile = (u: User | null | undefined): boolean => {
+  if (!u) return false;
+  if (u.email === 'admin@aplusexamgen.com' || u.email === 'admin' || u.id === 'local-admin') return true;
+  const p = u.instituteProfile;
+  if (!p) return false;
+  return Boolean(
+    p.instituteName?.trim() &&
+    p.instituteType?.trim() &&
+    p.address?.trim() &&
+    p.city?.trim() &&
+    p.contactNumber?.trim()
+  );
+};
+
 const App: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
     try {
@@ -45,7 +59,7 @@ const App: React.FC = () => {
       if (stored) {
         const u = JSON.parse(stored);
         if (u) {
-          if (u.instituteProfile || u.email === 'admin@aplusexamgen.com' || u.email === 'admin' || u.id === 'local-admin') {
+          if (hasCompletedProfile(u)) {
             return 'DASHBOARD';
           }
           return 'INSTITUTE_SETUP';
@@ -101,9 +115,9 @@ const App: React.FC = () => {
         
         setCurrentUser(user);
 
-        // Smart Redirect: If user has profile, go to Dashboard. Otherwise Setup.
+        // Smart Redirect: If user has completed profile, go to Dashboard. Otherwise mandatory Setup.
         if (currentView === 'LOGIN' || currentView === 'SIGNUP' || currentView === 'INSTITUTE_SETUP') {
-          if (user.instituteProfile || user.email === 'admin@aplusexamgen.com' || user.email === 'admin' || user.id === 'local-admin') {
+          if (hasCompletedProfile(user)) {
             setCurrentView('DASHBOARD');
           } else {
             setCurrentView('INSTITUTE_SETUP');
@@ -189,7 +203,7 @@ const App: React.FC = () => {
     }
 
     setCurrentUser(user);
-    if (user.instituteProfile || user.email === 'admin@aplusexamgen.com' || user.email === 'admin' || user.id === 'local-admin') {
+    if (hasCompletedProfile(user)) {
       setCurrentView('DASHBOARD');
     } else {
       setCurrentView('INSTITUTE_SETUP');
@@ -314,6 +328,9 @@ const App: React.FC = () => {
       return true;
     }
     if (currentUser && currentView !== 'DASHBOARD') {
+      if (currentView === 'INSTITUTE_SETUP' && !hasCompletedProfile(currentUser)) {
+        return true;
+      }
       if (currentView === 'GENERATE_PAPER' && selectedPaperToOpen) {
         setCurrentView('SAVED_PAPERS');
       } else {
@@ -351,7 +368,7 @@ const App: React.FC = () => {
           <InstituteSetup 
             user={currentUser}
             onSuccess={handleProfileSetupSuccess}
-            onBack={() => setCurrentView('DASHBOARD')}
+            onBack={hasCompletedProfile(currentUser) ? () => setCurrentView('DASHBOARD') : undefined}
           />
         )}
         {currentView === 'DASHBOARD' && currentUser && (

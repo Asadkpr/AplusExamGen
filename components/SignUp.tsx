@@ -59,8 +59,12 @@ export const SignUp: React.FC<SignUpProps> = ({ onNavigateLogin, onSuccess }) =>
     const normalizedWhatsapp = formatStandardPakPhone(formData.whatsapp);
     const phoneRegex = /^03\d{9}$/;
     if (!phoneRegex.test(normalizedMobile)) newErrors.mobile = "Enter a valid mobile number (e.g. 03001234567)";
-    if (!sameAsMobile && formData.whatsapp.trim() && !phoneRegex.test(normalizedWhatsapp)) {
-       newErrors.whatsapp = "Invalid WhatsApp number format";
+    if (!sameAsMobile) {
+      if (!formData.whatsapp.trim()) {
+        newErrors.whatsapp = "WhatsApp number is required (or check 'Same as Mobile')";
+      } else if (!phoneRegex.test(normalizedWhatsapp)) {
+        newErrors.whatsapp = "Invalid WhatsApp number format (e.g. 03001234567)";
+      }
     }
     if (formData.password.length < 6) newErrors.password = "Password must be at least 6 characters";
     if (formData.password !== formData.confirmPassword) {
@@ -131,7 +135,7 @@ export const SignUp: React.FC<SignUpProps> = ({ onNavigateLogin, onSuccess }) =>
                 <input type="checkbox" checked={sameAsMobile} onChange={handleSameAsMobile} className="rounded bg-gray-700 border-gray-600 text-gold-500 focus:ring-gold-500 accent-gold-500 w-4 h-4 cursor-pointer" />
                 <span className="font-bold">WhatsApp (Same as Mobile)</span>
               </label>
-              <Input label="WhatsApp Number" name="whatsapp" type="tel" placeholder="03XXXXXXXXX" value={formData.whatsapp} onChange={handleChange} disabled={sameAsMobile} className={`mb-0 ${sameAsMobile ? 'opacity-50 cursor-not-allowed bg-gray-900' : ''}`} error={errors.whatsapp} />
+              <Input label="WhatsApp Number *" name="whatsapp" type="tel" placeholder="03XXXXXXXXX" value={formData.whatsapp} onChange={handleChange} disabled={sameAsMobile} className={`mb-0 ${sameAsMobile ? 'opacity-50 cursor-not-allowed bg-gray-900' : ''}`} error={errors.whatsapp} />
             </div>
 
             <Input label="Password" name="password" type={showPassword ? "text" : "password"} value={formData.password} onChange={handleChange} error={errors.password} placeholder="Min 6 characters" icon={<button type="button" onClick={() => setShowPassword(!showPassword)} className="focus:outline-none">{showPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button>} />

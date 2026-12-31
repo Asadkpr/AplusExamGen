@@ -2,6 +2,15 @@ import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { BubbleSheetPosition, InstituteProfile, PaperPatternSection, Question } from '../types';
 import { ADMIN_INSTITUTE_NAME } from '../constants';
 import { renderFormattedTextWithLatex } from '../services/latexTableRenderer';
+import {
+  ARABIC_FONT_STACK,
+  URDU_FONT_STACK,
+  ENGLISH_FONT_STACK,
+  isArabicText,
+  getRtlFontClass,
+  getRtlFontStack,
+  getRtlLang
+} from '../services/scriptUtils';
 import { matchesQuestionType } from '../services/questionTypeService';
 import {
   is9thEnglishClass,
@@ -54,7 +63,7 @@ declare global {
 const isUrduText = (text: string) => /[\u0600-\u06FF]/.test(text || '');
 
 // Utility to render text with support for LaTeX tables (\begin{array}), equations ($...$, $$...$$), *bold*, **bold**, <b>bold</b> and :underline:
-const renderFormattedText = (text: string) => renderFormattedTextWithLatex(text, { variant: 'paper' });
+const renderFormattedTextBase = (text: string, subject?: string) => renderFormattedTextWithLatex(text, { variant: 'paper', subject });
 
 // Helper to convert numbers to lowercase Roman numerals (e.g., i, ii, iii)
 const toRoman = (num: number): string => {
@@ -131,6 +140,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
   isPaidUser = false,
   showQuestionBorder = true
 }) => {
+  const renderFormattedText = (text: string) => renderFormattedTextBase(text, subject);
   const sections = useMemo(() => {
     if (is9thEnglishClass(classLevel, subject)) {
       return applyFixed9thEnglishHeadings(rawSections);
@@ -598,8 +608,9 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
     }
   };
 
-  const urduFontStack = "'Jameel Noori Nastaleeq', 'Noto Nastaliq Urdu', serif";
-  const englishFontStack = "'Times New Roman', serif";
+  const urduFontStack = URDU_FONT_STACK;
+  const arabicFontStack = ARABIC_FONT_STACK;
+  const englishFontStack = ENGLISH_FONT_STACK;
 
   const styles = getLayoutStyles(1, baseFontSize);
   const fontFamily = englishFontStack;
@@ -629,6 +640,15 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
   const dynamicUrduLineHeight = (lineSpacing >= 0)
     ? (1.38 + lineSpacing * 0.045).toFixed(2)
     : Math.max(1.24, 1.38 + lineSpacing * 0.012).toFixed(2);
+
+  const dynamicArabicLineHeight = (lineSpacing >= 0)
+    ? (1.75 + lineSpacing * 0.05).toFixed(2)
+    : Math.max(1.55, 1.75 + lineSpacing * 0.015).toFixed(2);
+
+  const getRtlLineHeight = (txt: string, overrideUrdu?: string) =>
+    isArabicText(txt, subject)
+      ? (overrideUrdu ? Math.max(Number(overrideUrdu) + 0.3, 1.5).toFixed(2) : dynamicArabicLineHeight)
+      : (overrideUrdu || dynamicUrduLineHeight);
 
   // Adaptive MCQ Page-1 fit typography & spacing (active only when 9th–12th class MCQs need compaction to stay on Page 1)
   const effectiveMcqScale = shouldKeepMcqsOnPage1 ? mcqFitScale : 1;
@@ -714,7 +734,7 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
       counterClass += " self-baseline";
     }
 
-    // Forced Urdu detection for single medium papers (or Both medium when only Urdu question text exists)
+    // Forced Urdu/Arabic detection for single medium papers (or Both medium when only RTL question text exists)
     if (
       medium === 'Urdu' ||
       (medium === 'English' && isUrduText(mainText)) ||
@@ -722,15 +742,18 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
     ) {
       const displayContent = medium === 'Urdu' ? urduText : mainText;
       const counterHasUrdu = typeof cUrdu === 'string' && isUrduText(cUrdu);
+      const displayIsArabic = isArabicText(displayContent, subject);
+      const displayFontStack = displayIsArabic ? arabicFontStack : urduFontStack;
+      const displayLH = displayIsArabic ? getRtlLineHeight(displayContent, lineHeightOverride?.urdu) : activeUrduLH;
       return (
-        <div className={containerClass} style={{ lineHeight: activeUrduLH }} dir="rtl">
+        <div className={containerClass} style={{ lineHeight: displayLH }} dir="rtl">
           {!hideCounter && (
             <span
               className={counterClass}
               dir="ltr"
               style={{
-                fontFamily: counterHasUrdu ? urduFontStack : englishFontStack,
-                lineHeight: activeUrduLH,
+                fontFamily: counterHasUrdu ? getRtlFontStack(cUrdu as string, subject) : englishFontStack,
+                lineHeight: displayLH,
                 unicodeBidi: 'isolate'
               }}
             >
@@ -738,8 +761,9 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
             </span>
           )}
           <span
-            style={{ fontFamily: urduFontStack, lineHeight: activeUrduLH, fontWeight: isFullBoldHeading ? 700 : undefined }}
-            className={`text-black whitespace-pre-wrap block flex-1 min-w-0 ${isFullBoldHeading ? 'font-bold' : ''}`}
+            lang={displayIsArabic ? 'ar' : undefined}
+            style={{ fontFamily: displayFontStack, lineHeight: displayLH, fontWeight: isFullBoldHeading ? 700 : undefined }}
+            className={`text-black whitespace-pre-wrap block flex-1 min-w-0 ${displayIsArabic ? 'font-arabic' : 'font-urdu'} ${isFullBoldHeading ? 'font-bold' : ''}`}
           >
             {renderStyledText(displayContent)}
           </span>
@@ -748,6 +772,9 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
     }
     
     if (medium === 'Both' && rawEngText && rawUrduText && rawEngText !== rawUrduText) {
+      const rightIsArabic = isArabicText(rawUrduText, subject);
+      const rightFontStack = rightIsArabic ? arabicFontStack : urduFontStack;
+      const rightLH = rightIsArabic ? getRtlLineHeight(rawUrduText, lineHeightOverride?.urdu) : activeUrduLH;
       return (
         <div className="grid grid-cols-2 gap-3 w-full items-start" dir="ltr">
           <div className={containerClass} style={{ fontFamily: englishFontStack, lineHeight: activeEngLH }}>
@@ -761,13 +788,14 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
           </div>
           <div 
             className={containerClass.replace('flex-row justify-center', 'justify-start')} 
-            style={{ fontFamily: urduFontStack, lineHeight: activeUrduLH }} 
+            style={{ fontFamily: rightFontStack, lineHeight: rightLH }} 
             dir="rtl"
           >
-            {!hideCounter && <span className={counterClass} dir="ltr" style={{ fontFamily: englishFontStack, lineHeight: activeUrduLH, unicodeBidi: 'isolate' }}>{cUrdu}{suffixUrdu}</span>}
+            {!hideCounter && <span className={counterClass} dir="ltr" style={{ fontFamily: englishFontStack, lineHeight: rightLH, unicodeBidi: 'isolate' }}>{cUrdu}{suffixUrdu}</span>}
             <span
-              className={`text-black whitespace-pre-wrap block flex-1 min-w-0 ${isFullBoldHeading ? 'font-bold' : ''}`}
-              style={{ fontFamily: urduFontStack, lineHeight: activeUrduLH, fontWeight: isFullBoldHeading ? 700 : undefined }}
+              lang={rightIsArabic ? 'ar' : undefined}
+              className={`text-black whitespace-pre-wrap block flex-1 min-w-0 ${rightIsArabic ? 'font-arabic' : 'font-urdu'} ${isFullBoldHeading ? 'font-bold' : ''}`}
+              style={{ fontFamily: rightFontStack, lineHeight: rightLH, fontWeight: isFullBoldHeading ? 700 : undefined }}
             >
               {renderStyledText(rawUrduText)}
             </span>
@@ -937,15 +965,17 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
     if (medium === 'Urdu') {
       const display = rawUrdu || rawEng;
       const hasUrdu = isUrduText(display);
+      const isAr = hasUrdu && isArabicText(display, subject);
       return (
         <span
+          lang={isAr ? 'ar' : undefined}
           style={{
-            fontFamily: hasUrdu ? urduFontStack : englishFontStack,
-            lineHeight: hasUrdu ? activeUrduLH : activeEngLH,
+            fontFamily: hasUrdu ? (isAr ? arabicFontStack : urduFontStack) : englishFontStack,
+            lineHeight: hasUrdu ? (isAr ? getRtlLineHeight(display, lineHeightOverride?.urdu) : activeUrduLH) : activeEngLH,
             unicodeBidi: 'isolate'
           }}
           dir={hasUrdu ? 'rtl' : 'ltr'}
-          className={`text-black inline-block ${hasUrdu ? 'text-right' : 'text-left'} whitespace-pre-wrap`}
+          className={`text-black inline-block ${hasUrdu ? `${isAr ? 'font-arabic' : 'font-urdu'} text-right` : 'text-left'} whitespace-pre-wrap`}
         >
           {renderFormattedText(display)}
         </span>
@@ -955,15 +985,17 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
     if (medium === 'English') {
       const display = rawEng || rawUrdu;
       const hasUrdu = isUrduText(display);
+      const isAr = hasUrdu && isArabicText(display, subject);
       return (
         <span
+          lang={isAr ? 'ar' : undefined}
           style={{
-            fontFamily: hasUrdu ? urduFontStack : englishFontStack,
-            lineHeight: hasUrdu ? activeUrduLH : activeEngLH,
+            fontFamily: hasUrdu ? (isAr ? arabicFontStack : urduFontStack) : englishFontStack,
+            lineHeight: hasUrdu ? (isAr ? getRtlLineHeight(display, lineHeightOverride?.urdu) : activeUrduLH) : activeEngLH,
             unicodeBidi: 'isolate'
           }}
           dir={hasUrdu ? 'rtl' : 'ltr'}
-          className={`text-black inline-block ${hasUrdu ? 'text-right' : 'text-left'} whitespace-pre-wrap`}
+          className={`text-black inline-block ${hasUrdu ? `${isAr ? 'font-arabic' : 'font-urdu'} text-right` : 'text-left'} whitespace-pre-wrap`}
         >
           {renderFormattedText(display)}
         </span>
@@ -973,14 +1005,17 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
     // medium === 'Both'
     if (rawEng && rawUrdu && rawEng !== rawUrdu) {
       const hasUrduOpt = isUrduText(rawUrdu);
+      const isArOpt = hasUrduOpt && isArabicText(rawUrdu, subject);
       const hasUrduInEng = isUrduText(rawEng);
+      const isArEng = hasUrduInEng && isArabicText(rawEng, subject);
       return (
         <div className="inline-flex items-baseline gap-6" dir="ltr">
           <span
-            className="text-left text-black whitespace-pre-wrap inline-block"
+            lang={isArEng ? 'ar' : undefined}
+            className={`text-left text-black whitespace-pre-wrap inline-block ${hasUrduInEng ? (isArEng ? 'font-arabic' : 'font-urdu') : ''}`}
             style={{
-              fontFamily: hasUrduInEng ? urduFontStack : englishFontStack,
-              lineHeight: hasUrduInEng ? activeUrduLH : activeEngLH,
+              fontFamily: hasUrduInEng ? (isArEng ? arabicFontStack : urduFontStack) : englishFontStack,
+              lineHeight: hasUrduInEng ? (isArEng ? getRtlLineHeight(rawEng, lineHeightOverride?.urdu) : activeUrduLH) : activeEngLH,
               unicodeBidi: 'isolate'
             }}
             dir={hasUrduInEng ? 'rtl' : 'ltr'}
@@ -988,10 +1023,11 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
             {renderFormattedText(rawEng)}
           </span>
           <span
-            className="text-right text-[0.9em] text-black whitespace-pre-wrap inline-block"
+            lang={isArOpt ? 'ar' : undefined}
+            className={`text-right text-[0.9em] text-black whitespace-pre-wrap inline-block ${hasUrduOpt ? (isArOpt ? 'font-arabic' : 'font-urdu') : ''}`}
             style={{
-              fontFamily: hasUrduOpt ? urduFontStack : englishFontStack,
-              lineHeight: hasUrduOpt ? activeUrduLH : activeEngLH,
+              fontFamily: hasUrduOpt ? (isArOpt ? arabicFontStack : urduFontStack) : englishFontStack,
+              lineHeight: hasUrduOpt ? (isArOpt ? getRtlLineHeight(rawUrdu, lineHeightOverride?.urdu) : activeUrduLH) : activeEngLH,
               unicodeBidi: 'isolate'
             }}
             dir={hasUrduOpt ? 'rtl' : 'ltr'}
@@ -1004,15 +1040,17 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
 
     const singleDisplay = rawEng || rawUrdu;
     const singleHasUrdu = isUrduText(singleDisplay);
+    const singleIsAr = singleHasUrdu && isArabicText(singleDisplay, subject);
     return (
       <span
+        lang={singleIsAr ? 'ar' : undefined}
         style={{
-          fontFamily: singleHasUrdu ? urduFontStack : englishFontStack,
-          lineHeight: singleHasUrdu ? activeUrduLH : activeEngLH,
+          fontFamily: singleHasUrdu ? (singleIsAr ? arabicFontStack : urduFontStack) : englishFontStack,
+          lineHeight: singleHasUrdu ? (singleIsAr ? getRtlLineHeight(singleDisplay, lineHeightOverride?.urdu) : activeUrduLH) : activeEngLH,
           unicodeBidi: 'isolate'
         }}
         dir={singleHasUrdu ? 'rtl' : 'ltr'}
-        className={`text-black inline-block ${singleHasUrdu ? 'text-right' : 'text-left'} whitespace-pre-wrap`}
+        className={`text-black inline-block ${singleHasUrdu ? `${singleIsAr ? 'font-arabic' : 'font-urdu'} text-right` : 'text-left'} whitespace-pre-wrap`}
       >
         {renderFormattedText(singleDisplay)}
       </span>
@@ -1928,14 +1966,15 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                           >
                             {pqIdx === 0 && Boolean(part.label) && (
                               <div
+                                lang={isPartUrdu ? getRtlLang(part.label, subject) : undefined}
                                 style={{
                                   fontSize: mcqQuestionFontSize,
-                                  fontFamily: isPartUrdu ? urduFontStack : englishFontStack,
-                                  lineHeight: mcqLineHeightOverride ? (isPartUrdu ? mcqLineHeightOverride.urdu : mcqLineHeightOverride.eng) : (isPartUrdu ? dynamicUrduLineHeight : dynamicLineHeight),
+                                  fontFamily: isPartUrdu ? getRtlFontStack(part.label, subject) : englishFontStack,
+                                  lineHeight: mcqLineHeightOverride ? (isPartUrdu ? getRtlLineHeight(part.label, mcqLineHeightOverride.urdu) : mcqLineHeightOverride.eng) : (isPartUrdu ? getRtlLineHeight(part.label) : dynamicLineHeight),
                                   fontWeight: 700
                                 }}
                                 className={`font-bold ${isBoardEnglishPaper ? '' : 'italic opacity-90 '} ${isCompactMcqMode ? 'mb-0 mt-0' : 'mb-1 mt-0.5'} border-l-4 border-black pl-2 text-black ${
-                                  isPartUrdu ? 'font-urdu text-right border-l-0 border-r-4 pr-2' : ''
+                                  isPartUrdu ? `${getRtlFontClass(part.label, subject)} text-right border-l-0 border-r-4 pr-2` : ''
                                 }`}
                                 dir={isPartUrdu ? 'rtl' : 'ltr'}
                               >
@@ -2076,12 +2115,13 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                               <div className="flex-grow min-w-0">
                                 {showHeadingLabel && (
                                   <div
-                                    className={`font-bold text-black mb-1 ${isUrduText(part.label) ? 'font-urdu text-right' : ''}`}
+                                    className={`font-bold text-black mb-1 ${isUrduText(part.label) ? `${getRtlFontClass(part.label, subject)} text-right` : ''}`}
                                     dir={isUrduText(part.label) ? 'rtl' : 'ltr'}
+                                    lang={isUrduText(part.label) ? getRtlLang(part.label, subject) : undefined}
                                     style={{
                                       fontSize: styles.questionText,
-                                      fontFamily: isUrduText(part.label) ? urduFontStack : englishFontStack,
-                                      lineHeight: isUrduText(part.label) ? dynamicUrduLineHeight : dynamicLineHeight,
+                                      fontFamily: isUrduText(part.label) ? getRtlFontStack(part.label, subject) : englishFontStack,
+                                      lineHeight: isUrduText(part.label) ? getRtlLineHeight(part.label) : dynamicLineHeight,
                                       fontWeight: 700
                                     }}
                                   >
@@ -2266,12 +2306,13 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                                       <div className="flex-grow min-w-0">
                                         {hasBlockInstruction && (
                                           <div
-                                            className={`font-bold text-black mb-1 ${isUrduText(part.label) ? 'font-urdu text-right' : ''}`}
+                                            className={`font-bold text-black mb-1 ${isUrduText(part.label) ? `${getRtlFontClass(part.label, subject)} text-right` : ''}`}
                                             dir={isUrduText(part.label) ? 'rtl' : 'ltr'}
+                                            lang={isUrduText(part.label) ? getRtlLang(part.label, subject) : undefined}
                                             style={{
                                               fontSize: styles.questionText,
-                                              fontFamily: isUrduText(part.label) ? urduFontStack : englishFontStack,
-                                              lineHeight: isUrduText(part.label) ? dynamicUrduLineHeight : dynamicLineHeight,
+                                              fontFamily: isUrduText(part.label) ? getRtlFontStack(part.label, subject) : englishFontStack,
+                                              lineHeight: isUrduText(part.label) ? getRtlLineHeight(part.label) : dynamicLineHeight,
                                               fontWeight: 700
                                             }}
                                           >
@@ -2383,13 +2424,14 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                       {showHeading && (
                         <div
                           className={`text-center mt-0.5 mb-0.5 font-bold tracking-widest py-0.5 text-black ${
-                            isUrduText(actualHeading) ? 'font-urdu' : ''
+                            isUrduText(actualHeading) ? getRtlFontClass(actualHeading, subject) : ''
                           }`}
+                          lang={isUrduText(actualHeading) ? getRtlLang(actualHeading, subject) : undefined}
                           style={{
                             fontSize: customTitleSize,
                             lineHeight: '1.3',
                             fontWeight: 700,
-                            fontFamily: isUrduText(actualHeading) ? urduFontStack : englishFontStack
+                            fontFamily: isUrduText(actualHeading) ? getRtlFontStack(actualHeading, subject) : englishFontStack
                           }}
                           dir={isUrduText(actualHeading) ? 'rtl' : 'ltr'}
                         >
@@ -2417,14 +2459,14 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                                 <div className="text-center font-bold whitespace-nowrap px-2" dir="ltr" style={{ fontSize: customTitleSize, fontFamily: englishFontStack, lineHeight: '1.35', fontWeight: 700 }}>
                                   {getMarksCalc(section, false)}
                                 </div>
-                                <div className="text-right font-bold font-urdu whitespace-pre-wrap" style={{ fontSize: customTitleSize, fontFamily: urduFontStack, lineHeight: '1.5', fontWeight: 700 }} dir="rtl">
+                                <div className={`text-right font-bold ${getRtlFontClass(section.titleUrdu, subject)} whitespace-pre-wrap`} lang={getRtlLang(section.titleUrdu, subject)} style={{ fontSize: customTitleSize, fontFamily: getRtlFontStack(section.titleUrdu, subject), lineHeight: isArabicText(section.titleUrdu, subject) ? '1.8' : '1.5', fontWeight: 700 }} dir="rtl">
                                   {renderFormattedText(section.titleUrdu?.trim())}
                                 </div>
                               </div>
                             </div>
                           ) : medium === 'Urdu' ? (
-                            <div className="flex justify-between items-center font-bold font-urdu" style={{ fontSize: customTitleSize, fontFamily: urduFontStack, lineHeight: '1.5', fontWeight: 700 }} dir="rtl">
-                              <h3 className={`font-bold ${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`} style={{ fontSize: customTitleSize, fontFamily: urduFontStack, fontWeight: 700 }}>{renderFormattedText((section.titleUrdu || section.title)?.trim())}</h3>
+                            <div className={`flex justify-between items-center font-bold ${getRtlFontClass(section.titleUrdu || section.title, subject)}`} lang={getRtlLang(section.titleUrdu || section.title, subject)} style={{ fontSize: customTitleSize, fontFamily: getRtlFontStack(section.titleUrdu || section.title, subject), lineHeight: isArabicText(section.titleUrdu || section.title, subject) ? '1.8' : '1.5', fontWeight: 700 }} dir="rtl">
+                              <h3 className={`font-bold ${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`} style={{ fontSize: customTitleSize, fontFamily: getRtlFontStack(section.titleUrdu || section.title, subject), fontWeight: 700 }}>{renderFormattedText((section.titleUrdu || section.title)?.trim())}</h3>
                               <div className="font-bold whitespace-nowrap" dir="ltr" style={{ fontSize: customTitleSize, fontFamily: englishFontStack, lineHeight: '1.35', fontWeight: 700 }}>
                                 {getMarksCalc(section, true)}
                               </div>
@@ -2646,14 +2688,15 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                     >
                       {pqIdx === 0 && Boolean(part.label) && (
                         <div
+                          lang={isPartUrdu ? getRtlLang(part.label, subject) : undefined}
                           style={{
                             fontSize: mcqQuestionFontSize,
-                            fontFamily: isPartUrdu ? urduFontStack : englishFontStack,
-                            lineHeight: mcqLineHeightOverride ? (isPartUrdu ? mcqLineHeightOverride.urdu : mcqLineHeightOverride.eng) : (isPartUrdu ? dynamicUrduLineHeight : dynamicLineHeight),
+                            fontFamily: isPartUrdu ? getRtlFontStack(part.label, subject) : englishFontStack,
+                            lineHeight: mcqLineHeightOverride ? (isPartUrdu ? getRtlLineHeight(part.label, mcqLineHeightOverride.urdu) : mcqLineHeightOverride.eng) : (isPartUrdu ? getRtlLineHeight(part.label) : dynamicLineHeight),
                             fontWeight: 700
                           }}
                           className={`font-bold ${isBoardEnglishPaper ? '' : 'italic opacity-90 '} ${isCompactMcqMode ? 'mb-0 mt-0' : 'mb-1 mt-0.5'} border-l-4 border-black pl-2 text-black ${
-                            isPartUrdu ? 'font-urdu text-right border-l-0 border-r-4 pr-2' : ''
+                            isPartUrdu ? `${getRtlFontClass(part.label, subject)} text-right border-l-0 border-r-4 pr-2` : ''
                           }`}
                           dir={isPartUrdu ? 'rtl' : 'ltr'}
                         >
@@ -2779,12 +2822,13 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                         <div className="flex-grow min-w-0">
                           {showHeadingLabel && (
                             <div
-                              className={`font-bold text-black mb-1 ${isUrduText(part.label) ? 'font-urdu text-right' : ''}`}
+                              className={`font-bold text-black mb-1 ${isUrduText(part.label) ? `${getRtlFontClass(part.label, subject)} text-right` : ''}`}
                               dir={isUrduText(part.label) ? 'rtl' : 'ltr'}
+                              lang={isUrduText(part.label) ? getRtlLang(part.label, subject) : undefined}
                               style={{
                                 fontSize: styles.questionText,
-                                fontFamily: isUrduText(part.label) ? urduFontStack : englishFontStack,
-                                lineHeight: isUrduText(part.label) ? dynamicUrduLineHeight : dynamicLineHeight,
+                                fontFamily: isUrduText(part.label) ? getRtlFontStack(part.label, subject) : englishFontStack,
+                                lineHeight: isUrduText(part.label) ? getRtlLineHeight(part.label) : dynamicLineHeight,
                                 fontWeight: 700
                               }}
                             >
@@ -2963,12 +3007,13 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                                 <div className="flex-grow min-w-0">
                                   {hasBlockInstruction && (
                                     <div
-                                      className={`font-bold text-black mb-1 ${isUrduText(part.label) ? 'font-urdu text-right' : ''}`}
+                                      className={`font-bold text-black mb-1 ${isUrduText(part.label) ? `${getRtlFontClass(part.label, subject)} text-right` : ''}`}
                                       dir={isUrduText(part.label) ? 'rtl' : 'ltr'}
+                                      lang={isUrduText(part.label) ? getRtlLang(part.label, subject) : undefined}
                                       style={{
                                         fontSize: styles.questionText,
-                                        fontFamily: isUrduText(part.label) ? urduFontStack : englishFontStack,
-                                        lineHeight: isUrduText(part.label) ? dynamicUrduLineHeight : dynamicLineHeight,
+                                        fontFamily: isUrduText(part.label) ? getRtlFontStack(part.label, subject) : englishFontStack,
+                                        lineHeight: isUrduText(part.label) ? getRtlLineHeight(part.label) : dynamicLineHeight,
                                         fontWeight: 700
                                       }}
                                     >
@@ -3063,13 +3108,14 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
             {showHeading && (
               <div
                 className={`text-center mt-0.5 mb-0.5 font-bold tracking-widest py-0.5 text-black ${
-                  isUrduText(actualHeading) ? 'font-urdu' : ''
+                  isUrduText(actualHeading) ? getRtlFontClass(actualHeading, subject) : ''
                 }`}
+                lang={isUrduText(actualHeading) ? getRtlLang(actualHeading, subject) : undefined}
                 style={{
                   fontSize: customTitleSize,
                   lineHeight: '1.3',
                   fontWeight: 700,
-                  fontFamily: isUrduText(actualHeading) ? urduFontStack : englishFontStack
+                  fontFamily: isUrduText(actualHeading) ? getRtlFontStack(actualHeading, subject) : englishFontStack
                 }}
                 dir={isUrduText(actualHeading) ? 'rtl' : 'ltr'}
               >
@@ -3092,14 +3138,14 @@ export const PrintablePaper: React.FC<PrintablePaperProps> = ({
                         <div className="text-center font-bold whitespace-nowrap px-2" dir="ltr" style={{ fontSize: customTitleSize, fontFamily: englishFontStack, lineHeight: '1.35', fontWeight: 700 }}>
                           {getMarksCalc(section, false)}
                         </div>
-                        <div className="text-right font-bold font-urdu whitespace-pre-wrap" style={{ fontSize: customTitleSize, fontFamily: urduFontStack, lineHeight: '1.5', fontWeight: 700 }} dir="rtl">
+                        <div className={`text-right font-bold ${getRtlFontClass(section.titleUrdu, subject)} whitespace-pre-wrap`} lang={getRtlLang(section.titleUrdu, subject)} style={{ fontSize: customTitleSize, fontFamily: getRtlFontStack(section.titleUrdu, subject), lineHeight: isArabicText(section.titleUrdu, subject) ? '1.8' : '1.5', fontWeight: 700 }} dir="rtl">
                           {renderFormattedText(section.titleUrdu?.trim())}
                         </div>
                       </div>
                     </div>
                   ) : medium === 'Urdu' ? (
-                    <div className="flex justify-between items-center font-bold font-urdu" style={{ fontSize: customTitleSize, fontFamily: urduFontStack, lineHeight: '1.5', fontWeight: 700 }} dir="rtl">
-                      <h3 className={`font-bold ${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`} style={{ fontSize: customTitleSize, fontFamily: urduFontStack, fontWeight: 700 }}>{renderFormattedText((section.titleUrdu || section.title)?.trim())}</h3>
+                    <div className={`flex justify-between items-center font-bold ${getRtlFontClass(section.titleUrdu || section.title, subject)}`} lang={getRtlLang(section.titleUrdu || section.title, subject)} style={{ fontSize: customTitleSize, fontFamily: getRtlFontStack(section.titleUrdu || section.title, subject), lineHeight: isArabicText(section.titleUrdu || section.title, subject) ? '1.8' : '1.5', fontWeight: 700 }} dir="rtl">
+                      <h3 className={`font-bold ${section.fixedHeading ? '' : 'uppercase '}whitespace-pre-wrap m-0`} style={{ fontSize: customTitleSize, fontFamily: getRtlFontStack(section.titleUrdu || section.title, subject), fontWeight: 700 }}>{renderFormattedText((section.titleUrdu || section.title)?.trim())}</h3>
                       <div className="font-bold whitespace-nowrap" dir="ltr" style={{ fontSize: customTitleSize, fontFamily: englishFontStack, lineHeight: '1.35', fontWeight: 700 }}>
                         {getMarksCalc(section, true)}
                       </div>

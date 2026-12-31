@@ -36,14 +36,22 @@ const isUrduStyleSubject = (subject: string) => {
 };
 
 import { renderFormattedTextWithLatex, validateQuestionLatex } from '../services/latexTableRenderer';
+import { getRtlFontClass, getRtlLang } from '../services/scriptUtils';
+import { CategorizedSubjectPicker } from './CategorizedSubjectPicker';
 
 // Internal utility to render formatted text, equations, and LaTeX tables in management UI
-const renderFormattedText = (text: string) => {
+const renderFormattedText = (text: string, subject?: string) => {
   if (!text) return null;
   const isUrdu = /[\u0600-\u06FF]/.test(text);
+  const rtlClass = isUrdu ? getRtlFontClass(text, subject) : '';
+  const rtlLang = isUrdu ? getRtlLang(text, subject) : undefined;
   return (
-    <span className={`${isUrdu ? 'font-urdu text-right block text-lg' : ''} whitespace-pre-wrap`} dir={isUrdu ? 'rtl' : 'ltr'}>
-      {renderFormattedTextWithLatex(text, { variant: 'preview', isUrduContext: isUrdu })}
+    <span
+      className={`${isUrdu ? `${rtlClass} text-right block text-lg` : ''} whitespace-pre-wrap`}
+      dir={isUrdu ? 'rtl' : 'ltr'}
+      lang={rtlLang}
+    >
+      {renderFormattedTextWithLatex(text, { variant: 'preview', isUrduContext: isUrdu, subject })}
     </span>
   );
 };
@@ -416,26 +424,24 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
             {step === 2 && (
                 <div className="animate-fadeIn">
                     <h2 className="text-2xl font-extrabold text-[#0F172A] text-center mb-1 uppercase tracking-wider">Select Subject</h2>
-                    <p className="text-center text-[#B0894F] mb-8 font-extrabold text-base uppercase tracking-widest">{selectedClass}</p>
+                    <p className="text-center text-[#B0894F] mb-6 font-extrabold text-base uppercase tracking-widest">{selectedClass}</p>
                     {isLoading ? (
                         <div className="text-center py-12"><RefreshCw className="animate-spin mx-auto text-[#C29B61]" size={32} /></div>
                     ) : (
-                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-6">
-                            {availableSubjects.map((subj, idx) => {
+                        <CategorizedSubjectPicker
+                            subjects={availableSubjects}
+                            classLevel={selectedClass}
+                            selectedSubject={selectedSubject}
+                            onSelectSubject={handleSubjectSelect}
+                            renderFooter={(subj) => {
                                 const count = subjectCounts[subj] || 0;
-                                const color = CARD_COLORS[idx % CARD_COLORS.length];
                                 return (
-                                    <div key={subj} onClick={() => handleSubjectSelect(subj)} className={`group relative cursor-pointer rounded-2xl border-2 p-5 flex flex-col items-center justify-center gap-3 text-center transition-all duration-300 hover:-translate-y-1 w-full h-36 overflow-hidden bg-white shadow-sm ${count > 0 ? `${color.border} ${color.hoverBorder} ${color.shadow}` : 'border-slate-200 hover:border-[#C29B61]'}`}>
-                                        <div className={`absolute inset-0 bg-gradient-to-br ${color.from} ${color.to} opacity-0 transition-opacity duration-500 group-hover:opacity-100`} />
-                                        <div className={`relative z-10 transition-colors duration-300 ${count > 0 ? `${color.icon} ${color.groupHoverIcon}` : 'text-slate-500 group-hover:text-[#B0894F]'}`}>
-                                            <Layers size={28} className="transition-transform duration-300 group-hover:scale-110" />
-                                        </div>
-                                        <span className="relative z-10 font-extrabold text-base md:text-lg leading-tight transition-all duration-300 text-[#0F172A] group-hover:text-[#94703C] group-hover:tracking-wide">{subj}</span>
-                                        <span className={`relative z-10 mt-1 text-[10px] px-2.5 py-0.5 rounded-md font-black uppercase tracking-widest transition-colors ${count > 0 ? 'bg-[#FBF6EE] text-[#94703C] border border-[#E6D5B8]' : 'bg-slate-100 text-slate-600 border border-slate-200'}`}>{count > 0 ? `${count} Chapters` : 'Empty'}</span>
-                                    </div>
+                                    <span className={`text-[9px] px-2 py-0.5 rounded-md font-black uppercase tracking-widest ${count > 0 ? 'bg-[#FBF6EE] text-[#94703C] border border-[#E6D5B8]' : 'bg-slate-100 text-slate-500 border border-slate-200'}`}>
+                                        {count > 0 ? `${count} Ch.` : 'Empty'}
+                                    </span>
                                 );
-                            })}
-                        </div>
+                            }}
+                        />
                     )}
                 </div>
             )}
@@ -528,13 +534,13 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
                                             <div className="flex items-center justify-between mb-2">
                                                 <div className="flex items-center gap-2">
                                                   <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${getTypeColor(q.type)}`}>{q.type}</span>
-                                                  {q.subtopic && <span className={`text-[10px] text-theme-text-muted bg-gray-900 px-2 py-0.5 rounded border border-gray-700 ${isUrduPaper ? 'font-urdu' : ''}`}>{q.subtopic}</span>}
+                                                  {q.subtopic && <span className={`text-[10px] text-theme-text-muted bg-gray-900 px-2 py-0.5 rounded border border-gray-700 ${isUrduPaper ? getRtlFontClass(q.subtopic, selectedSubject) : ''}`} lang={isUrduPaper ? getRtlLang(q.subtopic, selectedSubject) : undefined}>{q.subtopic}</span>}
                                                 </div>
                                                 <span className="text-[10px] font-black text-theme-text-sub">Marks: {q.marks}</span>
                                             </div>
                                             
-                                            <p className="text-theme-text-main font-medium text-[12px] leading-relaxed whitespace-pre-wrap">{renderFormattedText(q.text)}</p>
-                                            {q.textUrdu && <p className="text-[13px] text-right text-[#0F172A] mt-3 font-urdu leading-loose whitespace-pre-wrap" dir="rtl">{renderFormattedText(q.textUrdu)}</p>}
+                                            <p className="text-theme-text-main font-medium text-[12px] leading-relaxed whitespace-pre-wrap">{renderFormattedText(q.text, selectedSubject)}</p>
+                                            {q.textUrdu && <p className={`text-[13px] text-right text-[#0F172A] mt-3 ${getRtlFontClass(q.textUrdu, selectedSubject)} leading-loose whitespace-pre-wrap`} dir="rtl" lang={getRtlLang(q.textUrdu, selectedSubject)}>{renderFormattedText(q.textUrdu, selectedSubject)}</p>}
 
                                             {hasOptionsBlock(q.type, q.options, q.optionsUrdu) && (
                                               <div className={`mt-4 grid grid-cols-1 ${(q.options && q.options.some(o => Boolean(o && o.trim()))) && (q.optionsUrdu && q.optionsUrdu.some(o => Boolean(o && o.trim()))) ? 'md:grid-cols-2' : ''} gap-3`}>
@@ -542,7 +548,7 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
                                                    <div className="space-y-1.5">
                                                       {q.options.filter(o => Boolean(o && o.trim())).map((opt, oIdx) => (
                                                         <div key={oIdx} className={`px-2.5 py-1 rounded text-[12px] flex items-center gap-2 border ${q.correctAnswer === String.fromCharCode(65 + oIdx) ? 'bg-[#FBF6EE] text-[#94703C] font-bold border-[#C29B61]' : 'bg-slate-50 text-[#0F172A] border-slate-200'}`}>
-                                                           <span className="font-black text-[#475569]">{String.fromCharCode(65 + oIdx)}.</span> {renderFormattedText(opt)}
+                                                           <span className="font-black text-[#475569]">{String.fromCharCode(65 + oIdx)}.</span> {renderFormattedText(opt, selectedSubject)}
                                                         </div>
                                                       ))}
                                                    </div>
@@ -550,8 +556,8 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
                                                  {q.optionsUrdu && q.optionsUrdu.some(o => Boolean(o && o.trim())) && (
                                                    <div className="space-y-1.5">
                                                       {q.optionsUrdu.filter(o => Boolean(o && o.trim())).map((opt, oIdx) => (
-                                                        <div key={oIdx} className={`px-2.5 py-1 rounded text-[13px] text-right font-urdu flex items-center justify-end gap-2 border ${q.correctAnswer === String.fromCharCode(65 + oIdx) ? 'bg-[#FBF6EE] text-[#94703C] font-bold border-[#C29B61]' : 'bg-slate-50 text-[#0F172A] border-slate-200'}`} dir="rtl">
-                                                           <span className="font-black text-[#475569] text-xs">({String.fromCharCode(65 + oIdx)})</span> {renderFormattedText(opt)}
+                                                        <div key={oIdx} className={`px-2.5 py-1 rounded text-[13px] text-right ${getRtlFontClass(opt, selectedSubject)} flex items-center justify-end gap-2 border ${q.correctAnswer === String.fromCharCode(65 + oIdx) ? 'bg-[#FBF6EE] text-[#94703C] font-bold border-[#C29B61]' : 'bg-slate-50 text-[#0F172A] border-slate-200'}`} dir="rtl" lang={getRtlLang(opt, selectedSubject)}>
+                                                           <span className="font-black text-[#475569] text-xs">({String.fromCharCode(65 + oIdx)})</span> {renderFormattedText(opt, selectedSubject)}
                                                         </div>
                                                       ))}
                                                    </div>
@@ -731,7 +737,7 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
                                       </select>
                                     )}
                                 </div>
-                                <Input label="Subtopic" value={editForm.subtopic || ''} onChange={e => setEditForm({...editForm, subtopic: e.target.value})} className={isUrduStyleSubject(selectedSubject) ? 'font-urdu' : ''} />
+                                <Input label="Subtopic" value={editForm.subtopic || ''} onChange={e => setEditForm({...editForm, subtopic: e.target.value})} className={isUrduStyleSubject(selectedSubject) ? getRtlFontClass(editForm.subtopic || '', selectedSubject) : ''} />
                             </div>
 
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -740,8 +746,8 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
                                     <textarea rows={3} value={editForm.text} onChange={e => setEditForm({...editForm, text: e.target.value})} className="w-full bg-gray-900 border border-gray-700 rounded p-2 text-theme-text-main text-[12px] focus:border-gold-500 outline-none" />
                                 </div>
                                 <div className="space-y-1">
-                                    <label className="text-xs text-gold-500 font-bold">Urdu Text (Nastaliq)</label>
-                                    <textarea rows={3} dir="rtl" value={editForm.textUrdu || ''} onChange={e => setEditForm({...editForm, textUrdu: e.target.value})} className="w-full bg-gray-900 border border-gray-700 rounded p-2 text-theme-text-main text-[12px] focus:border-gold-500 outline-none font-urdu" />
+                                    <label className="text-xs text-gold-500 font-bold">Urdu / Arabic Text</label>
+                                    <textarea rows={3} dir="rtl" lang={getRtlLang(editForm.textUrdu || '', selectedSubject)} value={editForm.textUrdu || ''} onChange={e => setEditForm({...editForm, textUrdu: e.target.value})} className={`w-full bg-gray-900 border border-gray-700 rounded p-2 text-theme-text-main text-[12px] focus:border-gold-500 outline-none ${getRtlFontClass(editForm.textUrdu || '', selectedSubject)}`} />
                                 </div>
                             </div>
 
@@ -761,14 +767,14 @@ export const ManageContent: React.FC<ManageContentProps> = ({ user, onBack }) =>
                                             </div>
                                         </div>
                                         <div>
-                                            <label className="text-xs text-gold-500 font-bold block mb-2 underline">Options (Urdu)</label>
+                                            <label className="text-xs text-gold-500 font-bold block mb-2 underline">Options (Urdu / Arabic)</label>
                                             <div className="space-y-2">
                                                 {[0,1,2,3].map(i => (
-                                                    <input key={i} dir="rtl" value={editForm.optionsUrdu?.[i] || ''} onChange={e => {
+                                                    <input key={i} dir="rtl" lang={getRtlLang(editForm.optionsUrdu?.[i] || '', selectedSubject)} value={editForm.optionsUrdu?.[i] || ''} onChange={e => {
                                                         const newOpts = [...(editForm.optionsUrdu || ['', '', '', ''])];
                                                         newOpts[i] = e.target.value;
                                                         setEditForm({...editForm, optionsUrdu: newOpts});
-                                                    }} className="w-full bg-gray-800 border border-gray-600 rounded p-2 text-[12px] text-theme-text-main font-urdu" placeholder={`آپشن ${String.fromCharCode(65+i)}`} />
+                                                    }} className={`w-full bg-gray-800 border border-gray-600 rounded p-2 text-[12px] text-theme-text-main ${getRtlFontClass(editForm.optionsUrdu?.[i] || '', selectedSubject)}`} placeholder={`آپشن ${String.fromCharCode(65+i)}`} />
                                                 ))}
                                             </div>
                                         </div>

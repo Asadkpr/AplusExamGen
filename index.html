@@ -63,7 +63,7 @@
     <link rel="shortcut icon" href="/favicon.ico" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;500;600;700&family=Noto+Naskh+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
     <!-- Jameel Noori Nastaleeq Webfont -->
     <link href="https://fonts.cdnfonts.com/css/jameel-noori-nastaleeq" rel="stylesheet">
     <script src="https://cdn.tailwindcss.com"></script>
@@ -173,14 +173,31 @@
         transition: background-color 0.2s ease, color 0.2s ease;
       }
 
-      /* Global Urdu Typography */
-      [dir="rtl"], .font-urdu {
+      /* DigitalKhatt IndoPak Arabic Font (self-hosted for reliable PDF/print rendering) */
+      @font-face {
+        font-family: 'DigitalKhattIndoPak';
+        src: url('/fonts/DigitalKhattIndoPak.otf') format('opentype');
+        font-style: normal;
+        font-display: swap;
+      }
+
+      /* Global Arabic Typography (DigitalKhatt IndoPak + Noto Naskh Arabic fallback for punctuation/bold) */
+      .font-arabic, [lang="ar"], [dir="rtl"].font-arabic, [dir="rtl"] .font-arabic {
+        font-family: 'DigitalKhattIndoPak', 'Noto Naskh Arabic', serif !important;
+      }
+
+      /* Global Urdu Typography (excludes explicit Arabic text) */
+      [dir="rtl"]:not(.font-arabic):not([lang="ar"]), .font-urdu {
         font-family: 'Jameel Noori Nastaleeq', 'Noto Nastaliq Urdu', serif !important;
       }
       [dir="rtl"] [dir="ltr"] {
         font-family: 'Times New Roman', serif !important;
       }
-      #root [dir="rtl"]:not(#printable-section *):not(.print-container *),
+      #root .font-arabic:not(#printable-section *):not(.print-container *),
+      #root [lang="ar"]:not(#printable-section *):not(.print-container *) {
+        line-height: 2;
+      }
+      #root [dir="rtl"]:not(.font-arabic):not([lang="ar"]):not(#printable-section *):not(.print-container *),
       #root .font-urdu:not(#printable-section *):not(.print-container *) {
         line-height: 1.8;
       }
