@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookMarked,
   FlaskConical,
@@ -12,6 +12,7 @@ import {
   SubjectCategory,
   SUBJECT_CATEGORY_META,
   groupSubjectsByCategory,
+  subscribeSubjectCategoryOverrides,
 } from '../services/subjectDisplayUtils';
 import { hasArabicScript, getRtlFontClass, getRtlLang } from '../services/scriptUtils';
 
@@ -46,10 +47,17 @@ export const CategorizedSubjectPicker: React.FC<CategorizedSubjectPickerProps> =
   cardClassName,
 }) => {
   const [activeCategory, setActiveCategory] = useState<'all' | SubjectCategory>('all');
+  const [overrideVersion, setOverrideVersion] = useState(0);
+
+  useEffect(() => {
+    return subscribeSubjectCategoryOverrides(() => {
+      setOverrideVersion(v => v + 1);
+    });
+  }, []);
 
   const groups = useMemo(
     () => groupSubjectsByCategory(subjects, classLevel),
-    [subjects, classLevel]
+    [subjects, classLevel, overrideVersion]
   );
 
   // If current active category is no longer present (e.g. switched class), show all

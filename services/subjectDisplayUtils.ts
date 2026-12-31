@@ -106,6 +106,70 @@ export const SUBJECT_CATEGORY_META: Record<SubjectCategory, SubjectCategoryMeta>
   },
 };
 
+export const SUBJECT_CATEGORY_OVERRIDES_KEY = 'aplus_subject_category_overrides_v1';
+
+const VALID_SUBJECT_CATEGORIES: SubjectCategory[] = ['compulsory', 'science', 'arts', 'tech'];
+
+export const isValidSubjectCategory = (value: unknown): value is SubjectCategory => {
+  return typeof value === 'string' && VALID_SUBJECT_CATEGORIES.includes(value as SubjectCategory);
+};
+
+export const makeSubjectCategoryKey = (classLevel: string, subject: string): string => {
+  return `${(classLevel || '').trim().toLowerCase()}::${(subject || '').trim().toLowerCase()}`;
+};
+
+let categoryOverrides: Record<string, SubjectCategory> = (() => {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(SUBJECT_CATEGORY_OVERRIDES_KEY) : null;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        const clean: Record<string, SubjectCategory> = {};
+        Object.entries(parsed).forEach(([k, v]) => {
+          if (isValidSubjectCategory(v)) clean[k] = v;
+        });
+        return clean;
+      }
+    }
+  } catch (_) {}
+  return {};
+})();
+
+const overrideListeners = new Set<() => void>();
+
+const notifyOverrideListeners = () => {
+  overrideListeners.forEach(listener => {
+    try {
+      listener();
+    } catch (_) {}
+  });
+};
+
+export const getSubjectCategoryOverridesSync = (): Record<string, SubjectCategory> => {
+  return { ...categoryOverrides };
+};
+
+export const applySubjectCategoryOverrides = (overrides: Record<string, SubjectCategory>) => {
+  const clean: Record<string, SubjectCategory> = {};
+  Object.entries(overrides || {}).forEach(([k, v]) => {
+    if (k && isValidSubjectCategory(v)) {
+      clean[k] = v;
+    }
+  });
+  categoryOverrides = clean;
+  try {
+    localStorage.setItem(SUBJECT_CATEGORY_OVERRIDES_KEY, JSON.stringify(clean));
+  } catch (_) {}
+  notifyOverrideListeners();
+};
+
+export const subscribeSubjectCategoryOverrides = (listener: () => void): (() => void) => {
+  overrideListeners.add(listener);
+  return () => {
+    overrideListeners.delete(listener);
+  };
+};
+
 const isUpperCollegeClass = (classLevel?: string): boolean => {
   const c = (classLevel || '').toLowerCase();
   return c.includes('11') || c.includes('12');
@@ -113,10 +177,17 @@ const isUpperCollegeClass = (classLevel?: string): boolean => {
 
 /**
  * Classifies a subject into Compulsory, Science, Arts, or Tech.
- * Check Tech rules BEFORE Science so subjects like "PHYSICS-TECH-10TH"
- * or "GENERAL SCIENCE TECH-9TH" always land in Tech.
+ * Respects any admin-saved category override for that class+subject first,
+ * then falls back to curriculum heuristics (Tech before Science).
  */
 export const getSubjectCategory = (subject: string, classLevel?: string): SubjectCategory => {
+  if (classLevel && subject) {
+    const override = categoryOverrides[makeSubjectCategoryKey(classLevel, subject)];
+    if (isValidSubjectCategory(override)) {
+      return override;
+    }
+  }
+
   const s = (subject || '').toLowerCase().trim();
 
   // 1. TECH (Technical / Vocational / Computer / ICT)

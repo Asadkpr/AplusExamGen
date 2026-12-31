@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Button } from './Button';
 import { Input } from './Input';
 import { CLASSES, SUBJECTS_BY_CLASS, CARD_COLORS } from '../constants';
-import { getSubjects, addSubject, deleteSubject, renameSubject } from '../services/subjectService';
+import { getSubjects, addSubject, deleteSubject, renameSubject, setSubjectCategoryOverride } from '../services/subjectService';
 import { getChapters, addChapter, deleteChapter, renameChapter } from '../services/chapterService';
 import { saveUploadedChapterContent } from '../services/questionService';
 import {
@@ -26,12 +26,18 @@ import * as XLSX from 'xlsx';
 import { 
   ArrowLeft, UploadCloud, FileSpreadsheet, CheckCircle, X, Info, 
   GraduationCap, FileText, ChevronRight, Plus, Trash2, Edit, RefreshCw, 
-  Database, ListChecks, AlertTriangle, FileDown, BookText, Layers
+  Database, ListChecks, AlertTriangle, FileDown, BookText, Layers, FolderInput
 } from 'lucide-react';
 import { Chapter, User, Question, Subtopic, QuestionType } from '../types';
 import { renderFormattedTextWithLatex, validateQuestionLatex, LatexValidationError } from '../services/latexTableRenderer';
 import { getRtlFontClass, getRtlLang, isArabicText } from '../services/scriptUtils';
 import { CategorizedSubjectPicker } from './CategorizedSubjectPicker';
+import {
+  SubjectCategory,
+  SUBJECT_CATEGORY_ORDER,
+  SUBJECT_CATEGORY_META,
+  getSubjectCategory
+} from '../services/subjectDisplayUtils';
 
 interface UploadPaperProps {
   user: User;
@@ -200,18 +206,29 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
   const [isActionLoading, setIsActionLoading] = useState(false);
   const [editingSubjectOriginalName, setEditingSubjectOriginalName] = useState('');
   const [editSubjectModal, setEditSubjectModal] = useState(false);
+  const [moveSubjectModal, setMoveSubjectModal] = useState(false);
+  const [movingSubjectName, setMovingSubjectName] = useState('');
+  const [movingTargetCategory, setMovingTargetCategory] = useState<SubjectCategory>('compulsory');
+  const [moveToast, setMoveToast] = useState<string | null>(null);
   const [addChapterModal, setAddChapterModal] = useState(false);
   const [newChapterName, setNewChapterName] = useState('');
   const [editChapterModal, setEditChapterModal] = useState(false);
   const [editingChapter, setEditingChapter] = useState<Chapter | null>(null);
 
   useEffect(() => {
+    if (!moveToast) return;
+    const t = setTimeout(() => setMoveToast(null), 3500);
+    return () => clearTimeout(t);
+  }, [moveToast]);
+
+  useEffect(() => {
     pushBackGuard();
-  }, [step, addSubjectModal, editSubjectModal, addChapterModal, editChapterModal]);
+  }, [step, addSubjectModal, editSubjectModal, moveSubjectModal, addChapterModal, editChapterModal]);
 
   useBackHandler(() => {
     if (addSubjectModal) { setAddSubjectModal(false); return true; }
     if (editSubjectModal) { setEditSubjectModal(false); return true; }
+    if (moveSubjectModal) { setMoveSubjectModal(false); return true; }
     if (addChapterModal) { setAddChapterModal(false); return true; }
     if (editChapterModal) { setEditChapterModal(false); return true; }
     if (step > 1) {
@@ -274,6 +291,37 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
       await loadSubjects(selectedClass);
     } catch (e) {
       console.error("Deletion failed", e);
+    } finally {
+      setIsActionLoading(false);
+    }
+  };
+
+  const openMoveSubjectModal = (subj: string) => {
+    const currentCat = getSubjectCategory(subj, selectedClass);
+    setMovingSubjectName(subj);
+    setMovingTargetCategory(currentCat);
+    setMoveSubjectModal(true);
+  };
+
+  const handleMoveSubjectCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!movingSubjectName || !selectedClass) return;
+    const currentCat = getSubjectCategory(movingSubjectName, selectedClass);
+    if (movingTargetCategory === currentCat) {
+      setMoveSubjectModal(false);
+      return;
+    }
+    setIsActionLoading(true);
+    try {
+      const success = await setSubjectCategoryOverride(selectedClass, movingSubjectName, movingTargetCategory);
+      if (success) {
+        const meta = SUBJECT_CATEGORY_META[movingTargetCategory];
+        setMoveToast(`"${movingSubjectName}" moved to ${meta.label} (${meta.labelUrdu}).`);
+        setMoveSubjectModal(false);
+        setMovingSubjectName('');
+      }
+    } catch (err) {
+      console.error("Subject category move failed", err);
     } finally {
       setIsActionLoading(false);
     }
@@ -1011,6 +1059,112 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
         </div>
       )}
 
+      {moveSubjectModal && movingSubjectName && (() => {
+        const currentCategory = getSubjectCategory(movingSubjectName, selectedClass);
+        const currentMeta = SUBJECT_CATEGORY_META[currentCategory];
+        return (
+          <div
+            className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn"
+            onClick={() => !isActionLoading && setMoveSubjectModal(false)}
+          >
+            <div
+              className="bg-white border-2 border-[#E6D5B8] rounded-2xl p-6 w-full max-w-md shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3 mb-4">
+                <div className="min-w-0">
+                  <h3 className="text-lg font-extrabold text-[#0F172A] flex items-center gap-2">
+                    <FolderInput size={19} className="text-[#B0894F] shrink-0" />
+                    <span>Move Subject Category</span>
+                  </h3>
+                  <p className="text-xs text-[#64748B] mt-1">
+                    Only the category will change. Subject name, chapters, and questions stay untouched.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMoveSubjectModal(false)}
+                  disabled={isActionLoading}
+                  className="p-1.5 rounded-lg text-[#64748B] hover:text-[#0F172A] hover:bg-slate-100 transition-colors shrink-0"
+                  aria-label="Close"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="mb-4 p-3 rounded-xl bg-[#FBF9F5] border border-[#E6D5B8]">
+                <p className="text-[10px] font-black uppercase tracking-wider text-[#64748B]">
+                  {selectedClass} · Subject
+                </p>
+                <p className="text-sm font-extrabold text-[#0F172A] mt-0.5 break-words">
+                  {movingSubjectName}
+                </p>
+                <div className="mt-2 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[10px] font-black uppercase tracking-wider bg-white">
+                  <span className={currentMeta.badgeText}>Current: {currentMeta.label}</span>
+                  <span className="font-urdu text-[11px] text-[#64748B]">({currentMeta.labelUrdu})</span>
+                </div>
+              </div>
+
+              <form onSubmit={handleMoveSubjectCategory}>
+                <label className="block text-[11px] font-black uppercase tracking-wider text-[#475569] mb-2">
+                  Select New Category
+                </label>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {SUBJECT_CATEGORY_ORDER.map(cat => {
+                    const meta = SUBJECT_CATEGORY_META[cat];
+                    const isPicked = movingTargetCategory === cat;
+                    const isCurrent = currentCategory === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setMovingTargetCategory(cat)}
+                        className={`text-left rounded-xl border-2 px-3 py-2.5 transition-all ${
+                          isPicked
+                            ? `${meta.headerBg} ${meta.headerBorder} ring-2 ring-[#C29B61]/40 shadow-sm`
+                            : 'bg-white border-slate-200 hover:border-[#C29B61] hover:bg-[#FBF9F5]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className={`text-xs font-black uppercase tracking-wide ${isPicked ? meta.headerText : 'text-[#0F172A]'}`}>
+                            {meta.label}
+                          </span>
+                          {isPicked && <CheckCircle size={14} className={meta.headerText} />}
+                        </div>
+                        <div className="flex items-center justify-between gap-1 mt-0.5">
+                          <span className="font-urdu text-xs text-[#64748B]">{meta.labelUrdu}</span>
+                          {isCurrent && (
+                            <span className="text-[9px] font-black uppercase text-[#64748B]">Current</span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex gap-3 mt-6">
+                  <Button
+                    variant="secondary"
+                    onClick={() => setMoveSubjectModal(false)}
+                    type="button"
+                    disabled={isActionLoading}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    isLoading={isActionLoading}
+                    disabled={movingTargetCategory === currentCategory}
+                  >
+                    Move Subject
+                  </Button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Chapter Modals */}
       {addChapterModal && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
@@ -1073,6 +1227,17 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
 
           {step === 2 && (
             <div className="animate-fadeIn space-y-6">
+              {moveToast && (
+                <div className="rounded-xl px-4 py-3 border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs sm:text-sm font-bold flex items-center justify-between gap-3 animate-fadeIn">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle size={17} className="shrink-0" />
+                    <span>{moveToast}</span>
+                  </div>
+                  <button type="button" onClick={() => setMoveToast(null)} className="opacity-70 hover:opacity-100">
+                    <X size={16} />
+                  </button>
+                </div>
+              )}
               <div className="flex justify-between items-center">
                  <h2 className="text-2xl font-extrabold text-[#0F172A] uppercase tracking-widest"><span className="text-[#B0894F]">{selectedClass}</span> Subjects</h2>
                  {isAdmin && (
@@ -1106,6 +1271,15 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
                         <div className="absolute top-1.5 right-1.5 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity z-20">
                           <button
                             type="button"
+                            title="Move to another category"
+                            onClick={(e) => { e.stopPropagation(); openMoveSubjectModal(subj); }}
+                            className="p-1 bg-amber-50 text-amber-700 border border-amber-200 rounded hover:bg-[#C29B61] hover:text-white hover:border-[#C29B61] transition-colors"
+                          >
+                            <FolderInput size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            title="Edit subject name"
                             onClick={(e) => { e.stopPropagation(); setEditingSubjectOriginalName(subj); setNewSubjectName(subj); setEditSubjectModal(true); }}
                             className="p-1 bg-blue-50 text-blue-700 border border-blue-200 rounded hover:bg-blue-600 hover:text-white transition-colors"
                           >
@@ -1113,6 +1287,7 @@ export const UploadPaper: React.FC<UploadPaperProps> = ({ user, onBack }) => {
                           </button>
                           <button
                             type="button"
+                            title="Delete subject"
                             onClick={(e) => { e.stopPropagation(); handleDeleteSubject(subj); }}
                             className="p-1 bg-red-50 text-red-600 border border-red-200 rounded hover:bg-red-600 hover:text-white transition-colors"
                           >

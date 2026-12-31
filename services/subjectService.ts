@@ -9,9 +9,17 @@ import {
   doc, 
   getDoc,
   setDoc,
-  updateDoc 
+  updateDoc,
+  deleteField
 } from 'firebase/firestore';
 import { SUBJECTS_BY_CLASS } from '../constants';
+import {
+  SubjectCategory,
+  isValidSubjectCategory,
+  makeSubjectCategoryKey,
+  getSubjectCategoryOverridesSync,
+  applySubjectCategoryOverrides
+} from './subjectDisplayUtils';
 
 const COLLECTION = 'subjects';
 const VISIBILITY_COLLECTION = 'visibility_settings';
@@ -92,6 +100,15 @@ export const getSubjects = async (forceRefresh: boolean = false): Promise<Record
         try {
           localStorage.setItem(HIDDEN_KEY, JSON.stringify(hidden));
         } catch (e) {}
+      }
+      if (data.categoryOverrides && typeof data.categoryOverrides === 'object') {
+        const validOverrides: Record<string, SubjectCategory> = {};
+        Object.entries(data.categoryOverrides).forEach(([k, v]) => {
+          if (k && isValidSubjectCategory(v)) {
+            validOverrides[k] = v;
+          }
+        });
+        applySubjectCategoryOverrides(validOverrides);
       }
     }
   } catch (e) {
@@ -301,11 +318,29 @@ export const renameSubject = async (classLevel: string, oldName: string, newName
       subjectsList.push(newEntry);
     }
 
-    await withTimeout(setDoc(vsRef, {
+    const oldCatKey = makeSubjectCategoryKey(classLevel, cleanOld);
+    const newCatKey = makeSubjectCategoryKey(classLevel, cleanNew);
+    const localOverrides = getSubjectCategoryOverridesSync();
+    const existingCategory = localOverrides[oldCatKey];
+    const overridePatch: Record<string, any> = {};
+    if (existingCategory) {
+      delete localOverrides[oldCatKey];
+      localOverrides[newCatKey] = existingCategory;
+      applySubjectCategoryOverrides(localOverrides);
+      overridePatch[oldCatKey] = deleteField();
+      overridePatch[newCatKey] = existingCategory;
+    }
+
+    const payload: Record<string, any> = {
       subjects: subjectsList,
       hiddenSubjects: cloudHidden,
       updatedAt: Date.now()
-    }, { merge: true }), 2500);
+    };
+    if (Object.keys(overridePatch).length > 0) {
+      payload.categoryOverrides = overridePatch;
+    }
+
+    await withTimeout(setDoc(vsRef, payload, { merge: true }), 2500);
   } catch (e) {
     console.warn("Failed to rename in visibility_settings cloud", e);
   }
@@ -412,4 +447,44 @@ export const deleteSubject = async (classLevel: string, subjectToDelete: string)
       localStorage.setItem(LOCAL_KEY, JSON.stringify(filtered));
     }
   } catch (e) {}
+};
+
+/**
+ * Moves a subject to another category (Compulsory / Science / Arts / Tech)
+ * WITHOUT modifying the subject name, chapters, or questions.
+ * Persists to visibility_settings/custom_subjects.categoryOverrides and localStorage.
+ */
+export const setSubjectCategoryOverride = async (
+  classLevel: string,
+  subjectName: string,
+  newCategory: SubjectCategory
+): Promise<boolean> => {
+  const cleanClass = (classLevel || '').trim();
+  const cleanName = (subjectName || '').trim();
+  if (!cleanClass || !cleanName || !isValidSubjectCategory(newCategory)) return false;
+
+  const key = makeSubjectCategoryKey(cleanClass, cleanName);
+
+  // Optimistically apply to memory & localStorage so all views update immediately
+  const updatedOverrides = getSubjectCategoryOverridesSync();
+  updatedOverrides[key] = newCategory;
+  applySubjectCategoryOverrides(updatedOverrides);
+
+  // Also clear subject cache so next fetch reflects the authoritative cloud state
+  cachedSubjects = null;
+  lastFetchTime = 0;
+
+  try {
+    const vsRef = doc(db, VISIBILITY_COLLECTION, VISIBILITY_DOC);
+    await withTimeout(setDoc(vsRef, {
+      categoryOverrides: {
+        [key]: newCategory
+      },
+      updatedAt: Date.now()
+    }, { merge: true }), 4000);
+    return true;
+  } catch (e) {
+    console.warn("Could not save subject category move to cloud (applied locally):", e);
+    return true;
+  }
 };
